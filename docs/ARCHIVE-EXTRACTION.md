@@ -1,0 +1,265 @@
+# 本地加解压（iOS / macOS 先行）开发方案
+
+状态：方案草案（2026-12-23）。目标平台 iOS 13+、macOS 11+。首期只做**解压**；
+ZIP 打包（“加”）放在解压闭环之后，复用同一套任务与进度设施。dzip 只读，不生成。
+
+## 1. 目标与首期边界
+
+首期用户可见：
+
+- 在 iOS、macOS 的下载完成列表里，对本地 `.zip` 和 `.dzip` 选“解压…”。
+- 默认解压到压缩包同目录下的同名新文件夹（`照片.zip` → `照片/`）；同名已存在时追加
+  ` (2)`，再取 ` (3)`，不覆盖任何已有文件。
+- 解压前展示条目数与展开后总大小；有密码的 dzip 先输密码。
+- 解压中显示“第 n/m 个文件 + 当前文件名 + 字节进度”，可取消；失败或取消后不留半成品。
+- 成功后可“打开所在文件夹”（macOS）。iOS 弹窗说明目标在
+  “文件 App › 我的 iPhone › AsterLink › Downloads › …”（应用 Documents 已对文件 App 可见）。
+
+首期明确不做：
+
+- ZIP 打包、dzip 生成、7z / rar / tar / gz、分卷、Zip64。
+- 网盘在线解压、云盘内直接解压、解压后上传。
+- 后台继续、跨重启恢复、断点继续解压。
+- iOS 外部目录（Files 的 iCloud Drive、第三方提供商）**写入**；iOS 外部目录**读取**也留到下一期。
+- 从“文件”App 另选压缩包（首期只做下载列表里的文件）。
+- Android、Windows。
+
+首期 iOS 只处理**应用容器内**的压缩包（默认下载目录 `Documents/Downloads`，以及旧的
+应用内下载位置）。下载时选到外部目录的文件，解压入口先不出现或提示“把文件移到应用内下载目录”。
+
+## 2. 现状与可复用件
+
+- 当前没有压缩包模块。`lib/domain/file_types.dart` 的 `FileKind.archive` 已覆盖
+  zip/rar/7z/gz/tar/iso，需要加 `dzip`。
+- 依赖已具备：`archive` 4.2.0（ZIP 读写、WinZip AES 解密）、`pointycastle` 4.0.0、
+  `crypto` 3.0.7；无需新增依赖即可做 dzip。
+- 下载目录：macOS `~/Downloads/AsterLink`；iOS `Documents/Downloads`。
+  iOS 的 `Info.plist` 已开 `UIFileSharingEnabled` 与 `LSSupportsOpeningDocumentsInPlace`，
+  Documents 在“文件”App 里可见。
+- `PlatformFileAccess`（`lib/platform/file_access.dart`）已有 `freeBytes(path)`、
+  `chooseDirectory()`、`resolveAppleDirectory(path)`。macOS 沙盒已关闭（Debug/Release
+  entitlements 都是 `app-sandbox=false`），可直接用 dart:io 读写。
+- iOS 的文件夹授权是 security-scoped bookmark；写外部 Files 目录已有原生
+  `saveDownloadedFile` 走 `NSFileCoordinator`。**不能假设 dart:io 能可靠写第三方 provider 目录**，
+  这是首期把 iOS 目的地限制在应用容器的原因。
+- 菜单与进度：下载页用 `AppMenuAction`（`lib/ui/app_context_menu.dart`）；
+  进度样式可借用 `OperationProgressView`（`lib/ui/operation_progress_view.dart`）。
+  不必改共享的 `OperationStage` 大枚举，压缩包任务用独立的小状态模型。
+
+## 3. 模块划分
+
+```
+lib/archive/
+  archive_format.dart    格式嗅探：ZIP / DZIP / 不支持
+  archive_entry.dart     条目模型（路径、大小、CRC、是否目录、加密方案与方法）
+  archive_reader.dart    ArchiveReader 接口 + 按格式开具体 reader
+  zip_reader.dart        标准 ZIP，复用 package:archive（InputFileStream，条目流式）
+  dzip_reader.dart       dzip 目录解析；借鉴 V-Conet/undzip
+  dzip_crypto.dart       PBKDF2 / AES-CTR / HMAC / 追加字节找回
+  archive_path_guard.dart 条目路径校验与重名处理（纯函数，便于单测）
+  archive_extractor.dart 解压任务：staging、逐条目写、取消、校验、发布
+lib/ui/archive_extract_dialog.dart  解压弹窗与进度
+```
+
+- 读格式与写盘分开：reader 只产出条目清单与“解压某条目到 sink”的能力；
+  extractor 负责目标目录、staging、取消和清理。
+- 解压任务不塞进 `DownloadManager`，也不在页面里做 I/O。可在 `AppServices` 暴露一个
+  `ArchiveManager`（`ChangeNotifier`，同 `DownloadManager` 的生命周期处理，dispose 时取消）。
+- 重活放独立 Isolate：目录解析可以留在主 isolate（只读头），逐条目解压、zlib、PBKDF2
+  都在 worker。取消用 worker 消息标志 + 在块之间检查；被强杀时主 isolate 删除 staging。
+
+## 4. 处理流程
+
+1. 下载完成且本地存在 → 菜单出现“解压…”。用文件头判断格式，后缀只作提示：
+   本地头 `PK\x03\x04` 是 ZIP；`UA\x03\x04` 或带合法中央目录指针的 `UA\x05\x06` 是 dzip。
+   扩展名不在 `zip/dzip` 或文件头不对，就不显示入口（不能只信扩展名，也不能只信内容）。
+2. `ArchiveReader.open(path)` 读中央目录（不需要密码）：条目数、展开总大小、是否加密、
+   是否有不支持的特性（Zip64、ZipCrypto、其他压缩方法）。
+3. 弹窗：条目数 / 总大小 / 目标目录 / 加密时密码框。开始前用 `freeBytes` 检查空间。
+4. worker：在目标目录建 staging `.asterlink-archive-<uuid>/`。逐条目：
+   - 路径校验（见 §6）；目录条目只建目录；符号链接等跳过后在结果里计数并提示。
+   - 无密码条目直接流式解压；加密条目先找回追加字节（§5），再解密、解压。
+   - 每个条目流式写文件，同时累计输出字节、CRC，结束时校验大小与 CRC
+     （AE-2 的 CRC 为 0 时只信 HMAC）。
+   - 每块检查取消标志；按节流频率上报“已处理条目/总数 + 当前文件名 + 字节”。
+5. 全部成功：把 staging 重命名为最终文件夹（重名则 ` (2)` …）。取消 / 失败 / 校验失败：
+   删除整个 staging，最终路径不出现。启动时顺手清理上次被系统杀掉留下的
+   `.asterlink-archive-*`（只清理这个前缀）。
+6. 成功提示与“打开所在文件夹”（macOS）。iOS 只提示 Files 里的路径。
+
+## 5. dzip 算法要点（借鉴 V-Conet/undzip，MIT）
+
+来源：<https://github.com/V-Conet/undzip>（MIT，移植的文件头注明来源与许可）。
+它是对“解压专家”产物的逆向实现，不是公开标准，不同版本可能变；按样本验证后再上线。
+
+- 它是 ZIP 的签名变体：本地头、数据描述符、中央目录头、EOCD 的 `PK` 换成 `UA`，
+  其余字段、小端长度、deflate 流都不变。我们**自己按记录解析**，不去全局替换字节
+  （会误伤压缩数据）。
+- EOCD 后面可能多 64 字节 footer：从文件尾部回扫 `UA\x05\x06`，并校验它声明的中央目录
+  偏移处确实是 `UA\x01\x02`，再采信（不能要求 EOCD 落在文件尾）。
+- 数据起始偏移必须用**本地头自己的**文件名 / extra 长度算，中央目录的长度可能不同。
+  大小 / CRC 信中央目录（信任声明位 bit 3 的数据描述符场景）；数据描述符本身不参与校验。
+- 不支持：ZipCrypto（flag bit0 且 method != 99）、Zip64（出现 `0xFFFFFFFF` / ZIP64
+  locator 直接报“暂不支持”）、多卷、Stored/Deflate 以外的方法。报错要能区分
+  “密码错”“格式不支持”“文件损坏”。
+- 加密条目：method 99，`0x9901` extra 给 vendor 版本、强度（1/2/3 = AES-128/192/256）、
+  真实压缩方法。载荷是 `salt(8/12/16) + verify(2) + ciphertext + auth(10)`；
+  PBKDF2-HMAC-SHA1 1000 轮，派生 `2*keyLen+2` 字节；AES-CTR，128 位**小端**计数器从 1
+  开始（不能用默认大端计数器的 SIC 模式，要自己构造 counter block）；
+  尾部 10 字节是 `HMAC-SHA1(macKey, ciphertext)` 的前 10 字节。
+- dzip 写包时在**用户密码 UTF-8 字节**末尾追加一个随机字节（1..241，每包一个、
+  包内所有条目共用）。所以先按候选密码 `原密码`、`原密码+0x01` … `原密码+0xFF` 试：
+  16 位 verify 初筛，再用 80 位 HMAC 确认后采用，并把命中的候选按包缓存；
+  不要每个条目都爆破 255 次。错误密码 / 变体不符 → 255 个候选都失败后提示。
+- 密码只在本次任务内存里用，不能写日志、不能持久化；密码框用 obscured 输入。
+
+## 6. 安全与边界
+
+- 路径穿越：拒绝绝对路径、`..`、盘符前缀、NUL；把 `\` 按分隔符处理（Windows 工具打的包）；
+  规范化后再确认最终路径在目标目录内。空路径 / 指向目录自身也拒绝。
+- 符号链接 / 设备文件：不创建，计入“已跳过”；权限位不还原（不设可执行、setuid）。
+- 压缩炸弹：条目数（非 ZIP64 的条目数字段是 16 位，天然不超过 65535 条）、展开总大小上限（声明值超过
+  “可用空间 − 余量”直接拒）、解压中实际写出字节不得超过声明值，超过即中止。
+  阈值放一处常量，便于按反馈调整。
+- 重名：跨条目在同一次解压里允许后者覆盖（都在 staging 内，不会碰用户文件）；
+  与已有目录冲突用 ` (2)` 编号。大小写不敏感的文件系统按目标文件系统的实际结果处理。
+- 磁盘空间：开始前用 `freeBytes`（复用下载用的卷判断）检查；写失败要清理 staging 并
+  给出“空间不足 / 没有权限”可区分的提示。
+- 命名编码：UTF-8 标志位（bit 11）优先；非 UTF-8 的 dzip 条目先按 UTF-8 严格解码，
+  失败就跳过该条目并计数（GBK 回退留到后续加依赖时再做）。
+- 解压只在应用内目录落盘；不把压缩包内容解到临时目录再搬（避免双倍空间），staging 在
+  目标目录内，成功后同卷 rename。
+
+## 7. 平台差异
+
+### macOS
+
+- 无沙盒，dart:io 直接读写；目标目录默认与压缩包同级。
+- “选择其他文件夹”用现有 `file_selector` 的目录选择；无须持久授权。
+- 完成后“打开所在文件夹”复用 `revealDesktopFile`。
+- 后续从 Finder / 文件选择压缩包不需要额外权限。
+
+### iOS
+
+- 目标默认在压缩包同目录、并限制在应用容器内（`Documents/Downloads` 及旧的应用内下载路径）。
+  导出到 Files 的第三方目录不在首期，需要新的原生协调写入（复用 `saveDownloadedFile` 的
+  `NSFileCoordinator` 做法或新增批量写接口）。
+- 成功后 Files App 里可见；不提供“打开所在文件夹”。
+- 系统可能在切后台时挂起任务；首期不承诺后台完成，杀进程产生的 staging 下次启动清理；
+  不做重启恢复。
+- 读取外部目录的压缩包（下载时选过外部目录）也留到下一期，需要先验证
+  security-scoped 访问 + 协调读。
+
+## 8. 验证
+
+- 单元测试（`test/archive_*_test.dart`）：
+  - 嗅探：ZIP / dzip / 随机数据 / 截断。
+  - ZIP 正常解压：Stored、Deflate、目录条目、UTF-8 名、数据描述符、本地/中央 extra 长度不同。
+  - dzip：用 `archive` 的 `ZipEncoder` 生成 WinZip AES 包（密码 = 用户密码 + 某字节），
+    再把记录签名改成 `UA` 得到加密夹具；明文 dzip 同样由 ZIP 改签名。覆盖密码找回、
+    多条目共用字节、错误密码、AE-2、EOCD footer、AES-128/192/256（可按样本补）。
+  - 拒绝：ZipCrypto、Zip64、多卷、不支持的方法、损坏流。
+  - 安全：`../`、绝对路径、反斜杠、盘符、符号链接跳过、重复名、条目数/大小上限、
+    取消后 staging 清理、成功后发布到重名文件夹。
+  - 用 V-Conet/undzip 的 Python 实现作离线对照（开发机跑一次即可，不进 CI）。
+    请求用户提供 1–2 个真实 .dzip 样本（明文 + 加密），加入测试夹具前确认可公开。
+- Widget 测试：归档才出现“解压”菜单；密码框错误重试；进度与取消；失败提示。
+- 人工验收：
+  - macOS：下载一个加密 dzip → 解压 → 校验内容、同目录重名 ` (2)`、取消无残留、
+    Finder 打开所在文件夹。
+  - iOS：默认下载目录里的 dzip / zip → 解压 → 在“文件”App 看结果；切后台再回来；
+    杀进程后重启检查 staging 清理。
+- 命令：`python3 tool/verify.py test test/archive_*_test.dart`；
+  收尾 `python3 tool/verify.py source`；跨模块完成后 `python3 tool/verify.py full`。
+  需要 Flutter 3.41.4 工具链。**当前这台机器未检出 Flutter SDK**，开始前先按
+  `.github/actions/setup/action.yml` 装好，否则只能写代码、不能算验证。
+
+## 9. 实施顺序与完成标准
+
+1. **共享核心 + dzip**：`archive_*` 模块、路径守卫、dzip 解析/解密、ZIP reader；
+   `archive_*_test.dart` 全绿。产出：不依赖 UI 的可解压能力。
+2. **macOS 纵切**：下载列表入口 → 弹窗 → 进度/取消/重试 → 重名与清理 → 打开文件夹。
+   产出：macOS 上完整手动走查通过。
+3. **iOS 纵切**：应用容器内的目标路径、Files 可见结果、启动清理残留。
+   产出：真机走查通过。
+4. **后续（不在本次交付）**：ZIP 打包、从“文件”选择压缩包、iOS 外部目录、Android/Windows、
+   7z/rar 与 Zip64、解压后上传。
+
+## 10. 变更记录
+
+- 2026-12-23：首期 iOS 目的地取舍确认（只写应用容器）；收到 V-Conet/undzip 的公开加密样本
+  `test/fixtures/archive/vconet-blog-aes256-123456789.dzip`（密码 `123456789`），记入
+  `test/fixtures/README.md`。
+- 2026-12-23：新增共享读取核心 `lib/archive/`（格式嗅探、条目模型、dzip/ZIP 中央目录解析、
+  AES-CTR/PBKDF2 解密与追加字节找回）和 `test/archive_reader_test.dart`。尚未接 UI / 解压器。
+- 2026-12-23：安装 Flutter 3.41.4（x64，来源 storage.flutter-io.cn 镜像，按发布元数据校验
+  SHA-256）到 `~/development/flutter`，为本机验证 `tool/verify.py` 提供工具链。
+- 2026-12-23：新增 `archive_path_guard.dart`（条目路径校验）、`archive_extractor.dart`
+  （分块流式解压、staging 发布/清理、重名 ` (2)` 编号、worker isolate 进度与取消）及
+  `test/archive_extractor_test.dart`、`test/archive_path_guard_test.dart`。尚未接 UI。
+
+### 2026-12-23 工具链与验证记录
+
+- 工具链：Flutter 3.41.4 / Dart 3.11.1。macOS x64 包从 `storage.flutter-io.cn` 取得，
+  按发布元数据核对 SHA-256 后解压到 `~/development/flutter`。但本机是 macOS 12.7.6，
+  低于 Dart 3.11 要求的最低 macOS 14，`flutter` / `dart` 只能报版本，不能执行。
+  因此另取同版本 Linux SDK（`~/development/linux-flutter`，SHA-256 与 Linux 发布元数据一致；
+  从 flutter-io.cn、腾讯云、南大镜像分段并发下载）并在 Docker Ubuntu 容器
+  `asterlink-flutter`（`/work` 挂本仓库）中跑验证；`flutter pub get --enforce-lockfile` 使用
+  `PUB_HOSTED_URL=https://pub.flutter-io.cn`。SDK 最终复制进容器文件系统（`/opt/flutter-copy`），
+  因为 bind mount 上的模板目录在 `flutter analyze` 时出现过 `Not a directory`。
+- 验证：`flutter test test/archive_path_guard_test.dart test/archive_reader_test.dart
+  test/archive_extractor_test.dart` 24 个通过，`test/archive_extract_dialog_test.dart` 2 个通过；
+  相关的 `test/text_preview_test.dart` + `test/download_file_actions_widget_test.dart` 16 个通过。
+  `dart analyze` 改动文件无问题。`python3 tool/verify.py source` 在容器内通过
+  （公共文件检查、版本、文档链接、57 个 Python 工具测试、全仓 `flutter analyze --no-pub`）。
+- 尚未验证：`tool/verify.py full` 的全量 Flutter 回归、iOS/macOS 真机构建与交互（本机没有
+  完整 Xcode，只有 CommandLineTools；主机 macOS 版本也跑不了 Dart 3.11）。
+- 性能记录：dzip 密码候选的 PBKDF2 在 Dart VM 上 `pointycastle` 约 103 ms/候选，换用
+  `package:crypto` 的 Hmac 手写 PBKDF2 后约 53 ms/候选。公开样本（密码 `123456789` 追加
+  0x6e）在未 AOT 的测试环境约 4.8 秒找到，错误密码会试满 256 个候选。后续若需改善手机体验，
+  优先考虑多 Isolate 并行候选或原生 KDF。
+
+### 2026-12-23 界面与接线变动
+
+- 新增 `lib/ui/archive_extract_dialog.dart`：条目摘要、密码输入、进度、取消、完成/失败状态；
+  macOS 完成页可“打开所在文件夹”。
+- 下载完成列表的 `AppMenuAction` 增加“解压…”（只对 `.zip` / `.dzip`），
+  选中后要求文件仍存在，再打开解压弹窗；`FileKind.archive` 增加 `dzip` 扩展名。
+- 新增 `test/archive_extract_dialog_test.dart`（构建夹具 → 进度 → 完成；不支持的包给出提示）。
+- 2026-12-23：补充相邻回归：`test/download_file_actions_widget_test.dart` 断言只有 zip
+  下载项出现“解压…”；`test/text_preview_test.dart` 断言 `.dzip` 归入 `FileKind.archive`。
+- 2026-12-23：修正 pub 依赖配置漂移：首次 `flutter pub get --enforce-lockfile` 受上一次解析影响
+  `.dart_tool/package_config.json` 指向了 `image 4.11.0`（锁为 4.10.1），导致全量测试编译失败；
+  用 `PUB_HOSTED_URL=https://pub.flutter-io.cn` 重新按锁解析后恢复。`pubspec.lock` 保持原样。
+- 2026-12-23：把“解压…”也加入下载行的“更多文件操作”快捷菜单（与详情页操作一致）；
+  相关 6 个测试文件 `flutter test --no-pub` 合计 43 个通过。
+- 2026-12-23：尝试 `python3 tool/verify.py full`。在这个 2 核 Docker 环境跑了 34 分钟，
+  到 `+2467 ~102 -57` 仍未结束，为免阻塞后续工作已停止。失败均为无关模块的 widget
+  超时/断言（`rapid_transfers_widget_test`、`startup_recovery_test`、`state_key_android_test`、
+  `player_widget_test` 等），日志里没有 archive 相关的 `[E]`；因此本次**没有**全量通过的结论。
+  `python3 tool/verify.py source` 已完整通过。
+
+### 复跑方式（本记录环境）
+
+容器 `asterlink-flutter` 中的 `/opt/flutter-copy` 是 Linux Flutter 3.41.4；`/work` 挂本仓库。
+容器停止后用 `docker start asterlink-flutter` 恢复，再执行：
+
+```bash
+docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH; cd /work; \
+  flutter test --no-pub test/archive_path_guard_test.dart test/archive_reader_test.dart \
+  test/archive_extractor_test.dart test/archive_extract_dialog_test.dart \
+  test/download_file_actions_widget_test.dart test/text_preview_test.dart'
+```
+
+`flutter pub get` 必须带 `PUB_HOSTED_URL=https://pub.flutter-io.cn` 与 `--enforce-lockfile`，否则会
+改变 `pubspec.lock` 的镜像 URL 并解析到 `image 4.11.0`；解析后请确认
+`.dart_tool/package_config.json` 的 `image` 指向锁定的 `4.10.1`。`flutter test` 用 `--no-pub`
+避免隐式重解析。主机上的 macOS Flutter 包与 Linux SDK 源码包可在
+`~/development` 找到（`flutter_3.41.4.zip`、`flutter_linux_3.41.4-stable.tar.xz`）。
+- 2026-12-23：尝试安装到已连接的 iPhone。设备在 USB 中可见，但本机只有 CommandLineTools、
+  没有 Xcode 与 `devicectl`；`security find-identity` 无有效签名身份，现有 provisioning
+  profile 都是 2018 年且无 com.asterlink；GitHub 凭据不可用（推送提示无法读取用户名）。
+  已将本次改动提交到本地分支 `codex/ios-build-dzip-20261223`，该名字匹配 ios.yml 的
+  `codex/ios-build-*` push 触发；推送后由 CI 生成 unsigned IPA，再用 Sideloadly 以 Apple ID
+  签名安装。尚**未**安装到手机，也没有 CI 构建产物。

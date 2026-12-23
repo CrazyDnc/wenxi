@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
 import '../app_services.dart';
 import '../core/json.dart';
 import '../domain/downloads.dart';
@@ -18,6 +19,8 @@ import '../platform/desktop_platform.dart';
 import '../playback/playback_sources.dart';
 import '../playback/torrent_playback.dart';
 import '../playback/download_playback.dart';
+import '../archive/archive_extractor.dart';
+import 'archive_extract_dialog.dart';
 import 'announcements_page.dart';
 import 'common.dart';
 import 'app_context_menu.dart';
@@ -896,6 +899,16 @@ class _DownloadsPageState extends State<DownloadsPage>
               label: move ? '移动文件' : '复制文件',
               icon: move ? CupertinoIcons.folder : CupertinoIcons.doc_on_doc,
             ),
+        if (kind == FileKind.archive &&
+            const {
+              '.zip',
+              '.dzip',
+            }.contains(p.extension(task.spec.fileName).toLowerCase()))
+          const AppMenuAction(
+            value: 'extract',
+            label: '解压…',
+            icon: CupertinoIcons.archivebox,
+          ),
         if (kind == FileKind.video ||
             documentFormat(task.spec.fileName) != null)
           AppMenuAction(
@@ -1243,6 +1256,15 @@ class _DownloadsPageState extends State<DownloadsPage>
                     tooltip: '更多文件操作',
                     icon: CupertinoIcons.ellipsis,
                     actions: [
+                      if (fileKind(task.spec.fileName) == FileKind.archive &&
+                          const {'.zip', '.dzip'}.contains(
+                            p.extension(task.spec.fileName).toLowerCase(),
+                          ))
+                        const AppMenuAction(
+                          value: 'extract',
+                          label: '解压…',
+                          icon: CupertinoIcons.archivebox,
+                        ),
                       const AppMenuAction(
                         value: 'open-with',
                         label: '用其他应用打开',
@@ -1372,6 +1394,26 @@ class _DownloadsPageState extends State<DownloadsPage>
 
   Future<void> _share(DownloadTask task) async {
     await _externalFileAction(task, share: true);
+  }
+
+  Future<void> _extract(DownloadTask task) async {
+    if (!await _checkOpen(task) || !mounted) return;
+    final path = task.savedPath;
+    if (path == null) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ArchiveExtractDialog(
+        archivePath: path,
+        parentDirectory: p.dirname(path),
+        folderName: archiveFolderNameFromPath(path),
+        freeBytes: widget.services.files.freeBytes,
+        onReveal: Platform.isMacOS
+            ? (directory) =>
+                  revealDesktopFile(directory, widget.services.windows)
+            : null,
+      ),
+    );
   }
 
   Future<void> _externalFileAction(
@@ -1537,7 +1579,8 @@ class _DownloadsPageState extends State<DownloadsPage>
                         ListTile(
                           leading: const Icon(CupertinoIcons.doc_text),
                           title: const Text('下载并预览文档'),
-                          onTap: () => Navigator.pop(context, 'document-preview'),
+                          onTap: () =>
+                              Navigator.pop(context, 'document-preview'),
                         ),
                       if (task.status == DownloadStatus.completed &&
                           availability == FileAvailability.present) ...[
@@ -1770,6 +1813,8 @@ class _DownloadsPageState extends State<DownloadsPage>
             message(context, e is AppException ? e.message : '无法开始播放，请重试');
           }
         }
+      case 'extract':
+        await _extract(task);
       case 'open':
         await _open(task);
       case 'document-preview':

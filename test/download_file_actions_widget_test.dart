@@ -222,4 +222,22 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('completed zip downloads offer the local extract action', (
+    tester,
+  ) async {
+    await render(tester);
+    await tester.tap(
+      find.byKey(const ValueKey('download-file-actions-app-apk')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('解压…'), findsNothing);
+    Navigator.of(tester.element(find.text('用其他应用打开'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('download-file-actions-archive-zip')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('解压…'), findsOneWidget);
+  });
 }

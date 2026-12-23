@@ -34,7 +34,7 @@ FileKind fileKind(String name, {bool directory = false}) {
     return FileKind.audio;
   }
   if (isTextFile(name)) return FileKind.text;
-  if ({'zip', 'rar', '7z', 'gz', 'tar', 'iso'}.contains(ext)) {
+  if ({'zip', 'dzip', 'rar', '7z', 'gz', 'tar', 'iso'}.contains(ext)) {
     return FileKind.archive;
   }
   if (ext == 'apk') return FileKind.android;

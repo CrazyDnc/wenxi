@@ -93,6 +93,7 @@ void main() {
       expect(fileKind('movie.ts'), FileKind.video);
       expect(fileKind('backup.zip'), FileKind.archive);
       expect(fileKind('photo.png.zip'), FileKind.archive);
+      expect(fileKind('photo.dzip'), FileKind.archive);
       expect(fileKind('file.py', directory: true), FileKind.folder);
       for (final name in [
         'guide.docx',

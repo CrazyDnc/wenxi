@@ -9,3 +9,5 @@
 公开前已解密核验：夸克 Cookie、123 账号与密码均带有 `fixture` / `test-only` 标记，登录 UUID 为模拟值，迅雷设备标识由同一字符重复组成。它不包含真实账号或可用登录凭据。
 
 保留固定密文可以检查跨语言加密兼容性，不能在测试运行时使用待测 Dart 加密实现重新生成它。源码扫描只按 `tool/public-fixtures.json` 中的路径、标准化为 LF 后的 SHA-256 和明确规则放行；修改内容或复制到其他路径会重新触发检查。
+
+`archive/vconet-blog-aes256-123456789.dzip` 是 [V-Conet/undzip](https://github.com/V-Conet/undzip) 配套文章公开的 297 字节加密 dzip 样本（SHA-256 `ca39636ea8e72efd8cd7c4613f58209c1219ea4ba94ab07bd8e49d2be15523a4`），公开测试密码 `123456789`，内含 `test.txt`（`hello,world`）。它固定了 dzip 的 `UA` 签名变体和 WinZip AES-256 追加字节密码的做法，不能由当前实现重新生成；来源项目为 MIT 许可。
