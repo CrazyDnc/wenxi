@@ -263,3 +263,20 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   已将本次改动提交到本地分支 `codex/ios-build-dzip-20261223`，该名字匹配 ios.yml 的
   `codex/ios-build-*` push 触发；推送后由 CI 生成 unsigned IPA，再用 Sideloadly 以 Apple ID
   签名安装。尚**未**安装到手机，也没有 CI 构建产物。
+
+### 2026-12-23 CI 构建与 Sideloadly 安装记录
+
+- 通过 GitHub 设备授权以 CrazyDnc 身份新建公开仓库 `CrazyDnc/wenxi`，把提交 `4f3f6d3`
+  推到 `main` 与 `dzip-ios-build`。`workflow_dispatch`（`official=false`）在 `main` 上触发
+  `Build iOS unsigned test app`：run 51281105046。第 7–9 步（unsigned device build、打包、上传
+  产物）成功；第 11 步“Test iPhone and iPad startup, downloads and ordinary playback”失败——
+  iPhone 模拟器冒烟通过，iPad 模拟器启动在时限内未到主界面（`Normal iOS startup did not reach
+  its main frame`）。因此 workflow 结论为 failure，后续分析步骤被跳过，但 IPA 产物已生成。
+- 已下载 `ios-arm64-unsigned-test` artifact（id 17641845342），解压得
+  `asterlink-2.4.5+245-ios-arm64-unsigned.ipa`，SHA-256
+  `740400a060d49ae06f49f35d38f51749f28bfc33e1992ca4105b4abbe03483c1` 与 `SHA256SUMS.txt`
+  一致；IPA 内 `App.framework/App` 可检索到 dzip，确认包含本次功能。
+- 已用 `open -a Sideloadly <ipa>` 把 IPA 交给 Sideloadly。Sideloadly 的
+  `installations.db` 新增 `文析助手 2.4.5`（`com.asterlink.app.EPEU3XJ352`，updates 后
+  `last_error` 为空、`failures_count=0`，与上一次成功安装结构一致）。手机端是否已显示新图标/
+  首次启动是否需信任证书待用户确认。
