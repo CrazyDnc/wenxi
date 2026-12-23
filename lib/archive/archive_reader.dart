@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart' show getCrc32;
 import 'package:pointycastle/export.dart' show HMac, KeyParameter, SHA1Digest;
 
+import 'archive_contents.dart';
 import 'archive_entry.dart';
 import 'archive_errors.dart';
 import 'archive_format.dart';
@@ -27,7 +28,7 @@ import 'dzip_crypto.dart';
 ///
 /// Entry streams are sequential: do not consume two [openEntry] streams at the
 /// same time on one reader (they share the random-access file handle).
-class ArchiveReader {
+class ArchiveReader implements ArchiveContents {
   ArchiveReader._(
     this._file,
     this.path,
@@ -38,7 +39,9 @@ class ArchiveReader {
 
   final RandomAccessFile _file;
   final String path;
+  @override
   final ArchiveFormat format;
+  @override
   final List<ArchiveEntry> entries;
   final int _fileLength;
 
@@ -61,8 +64,10 @@ class ArchiveReader {
   int get _localSignature =>
       format == ArchiveFormat.zip ? _zipLocal : _dzipLocal;
 
+  @override
   bool get hasEncryptedEntries => entries.any((e) => e.isEncrypted);
 
+  @override
   int get totalUncompressedSize => entries
       .where((entry) => !entry.isDirectory)
       .fold(0, (total, entry) => total + entry.uncompressedSize);
@@ -278,6 +283,7 @@ class ArchiveReader {
   /// [password] is the user-supplied password. For dzip the reader recovers the
   /// encoder's appended byte itself (cached per archive). The stream validates
   /// the declared size and CRC-32 when it completes; AES also verifies HMAC.
+  @override
   Stream<List<int>> openEntry(ArchiveEntry entry, {String? password}) async* {
     if (entry.isDirectory) return;
     final dataOffset = await _dataOffsetOf(entry);
@@ -493,6 +499,7 @@ class ArchiveReader {
     }
   }
 
+  @override
   Future<void> close() => _file.close();
 
   static Future<Uint8List> _readExactly(

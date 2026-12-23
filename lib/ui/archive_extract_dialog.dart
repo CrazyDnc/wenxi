@@ -6,7 +6,8 @@ import 'package:path/path.dart' as p;
 
 import '../archive/archive_extractor.dart';
 import '../archive/archive_format.dart';
-import '../archive/archive_reader.dart';
+import '../archive/archive_contents.dart';
+import '../archive/archive_opener.dart';
 import 'common.dart';
 
 /// Lists one local archive, asks for a password when needed and runs the
@@ -65,9 +66,9 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
   }
 
   Future<void> _inspect() async {
-    ArchiveReader? reader;
+    ArchiveContents? reader;
     try {
-      reader = await ArchiveReader.open(widget.archivePath);
+      reader = await openArchiveContents(widget.archivePath);
       final format = reader.format;
       final fileCount = reader.entries
           .where((entry) => !entry.isDirectory)

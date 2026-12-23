@@ -20,6 +20,7 @@ import '../playback/playback_sources.dart';
 import '../playback/torrent_playback.dart';
 import '../playback/download_playback.dart';
 import '../archive/archive_extractor.dart';
+import '../archive/archive_format.dart';
 import 'archive_extract_dialog.dart';
 import 'announcements_page.dart';
 import 'common.dart';
@@ -900,10 +901,7 @@ class _DownloadsPageState extends State<DownloadsPage>
               icon: move ? CupertinoIcons.folder : CupertinoIcons.doc_on_doc,
             ),
         if (kind == FileKind.archive &&
-            const {
-              '.zip',
-              '.dzip',
-            }.contains(p.extension(task.spec.fileName).toLowerCase()))
+            isSupportedArchiveName(task.spec.fileName))
           const AppMenuAction(
             value: 'extract',
             label: '解压…',
@@ -926,11 +924,6 @@ class _DownloadsPageState extends State<DownloadsPage>
             label: '播放音频',
             icon: CupertinoIcons.play_rectangle,
           ),
-        const AppMenuAction(
-          value: 'open-with',
-          label: '用其他应用打开',
-          icon: CupertinoIcons.arrow_up_right_square,
-        ),
         const AppMenuAction(
           value: 'folder',
           label: '打开所在文件夹',
@@ -1257,19 +1250,12 @@ class _DownloadsPageState extends State<DownloadsPage>
                     icon: CupertinoIcons.ellipsis,
                     actions: [
                       if (fileKind(task.spec.fileName) == FileKind.archive &&
-                          const {'.zip', '.dzip'}.contains(
-                            p.extension(task.spec.fileName).toLowerCase(),
-                          ))
+                          isSupportedArchiveName(task.spec.fileName))
                         const AppMenuAction(
                           value: 'extract',
                           label: '解压…',
                           icon: CupertinoIcons.archivebox,
                         ),
-                      const AppMenuAction(
-                        value: 'open-with',
-                        label: '用其他应用打开',
-                        icon: CupertinoIcons.arrow_up_right_square,
-                      ),
                       const AppMenuAction(
                         value: 'share',
                         label: '分享文件',
@@ -1392,10 +1378,6 @@ class _DownloadsPageState extends State<DownloadsPage>
     }, label: '打开文件…');
   }
 
-  Future<void> _share(DownloadTask task) async {
-    await _externalFileAction(task, share: true);
-  }
-
   Future<void> _extract(DownloadTask task) async {
     if (!await _checkOpen(task) || !mounted) return;
     final path = task.savedPath;
@@ -1418,10 +1400,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     widget.services.requestLocalFiles(view);
   }
 
-  Future<void> _externalFileAction(
-    DownloadTask task, {
-    bool share = false,
-  }) async {
+  Future<void> _share(DownloadTask task) async {
     if (_externalFileActionPending) return;
     _externalFileActionPending = true;
     try {
@@ -1430,19 +1409,11 @@ class _DownloadsPageState extends State<DownloadsPage>
       final origin = box != null && box.hasSize && !box.size.isEmpty
           ? box.localToGlobal(Offset.zero) & box.size
           : null;
-      if (share) {
-        await _fileActions.share(
-          task.savedPath!,
-          task.spec.fileName,
-          origin: origin,
-        );
-      } else {
-        await _fileActions.openWith(
-          task.savedPath!,
-          task.spec.fileName,
-          origin: origin,
-        );
-      }
+      await _fileActions.share(
+        task.savedPath!,
+        task.spec.fileName,
+        origin: origin,
+      );
     } catch (error) {
       if (mounted) message(context, errorText(error));
     } finally {
@@ -1632,13 +1603,6 @@ class _DownloadsPageState extends State<DownloadsPage>
                           leading: const Icon(CupertinoIcons.share),
                           title: const Text('分享文件'),
                           onTap: () => Navigator.pop(context, 'share'),
-                        ),
-                        ListTile(
-                          leading: const Icon(
-                            CupertinoIcons.arrow_up_right_square,
-                          ),
-                          title: const Text('用其他应用打开'),
-                          onTap: () => Navigator.pop(context, 'open-with'),
                         ),
                       ] else if (task.status != DownloadStatus.completed)
                         ListTile(
@@ -1835,8 +1799,6 @@ class _DownloadsPageState extends State<DownloadsPage>
         await _open(task, reveal: true);
       case 'share':
         await _share(task);
-      case 'open-with':
-        await _externalFileAction(task);
       case 'copy':
         if (task.spec.needsPreparation) {
           message(context, '下载链接尚未准备好，请稍后重试');

@@ -41,3 +41,16 @@ Uint8List testDzipBytes(
   String? password,
   bool store = false,
 }) => asDzipBytes(testZipBytes(files, password: password, store: store));
+
+/// Builds a tar archive with `archive`'s TarEncoder (plain ustar blocks).
+Uint8List testTarBytes(List<(String, List<int>)> files) {
+  final archive = Archive();
+  for (final (name, bytes) in files) {
+    if (name.endsWith('/')) {
+      archive.add(ArchiveFile.directory(name));
+    } else {
+      archive.add(ArchiveFile(name, bytes.length, bytes));
+    }
+  }
+  return Uint8List.fromList(TarEncoder().encode(archive));
+}

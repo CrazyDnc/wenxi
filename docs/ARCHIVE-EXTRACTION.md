@@ -345,3 +345,44 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 已再次 `open -a Sideloadly <新 ipa>`：Sideloadly 的 installations 记录 id 15
   更新于 23:33:58，`last_error` 空、`failures_count=0`（与上次成功安装的记录结构相同），
   stored_files id 13 是此新 IPA。手机端是否显示「文件」tab 需用户确认。
+
+## 12. 文件页增删改与 tar / tar.gz 解压（2026-12-24 实现）
+
+按用户确认的范围：**7z 暂不做**；**不做回收站（删除即永久，二次确认）**；“改”只做
+**重命名 / 移动**；支持 **tar.gz / tgz**；支持**批量删除**；去掉下载（传输）页和文件页的
+“**用其他应用打开**”（只点名的这两个页面；文档预览、局域网浏览里的入口不变），分享保留。
+
+- 新增 `lib/data/local_file_operations.dart`：`LocalFileOperations` 以构造时的 root 为边界；
+  `validateLocalFileName` / `localFilesImportName` / `availableName`；新建文件夹、导入
+  （先隐藏临时文件复制，再原子替换/改名）、重命名、移动、删除；拒绝 `..`、符号链接、根自身；
+  移动禁止进入自身或子目录。导入在 UI 里经 `file_selector`，重名弹“保留两者 / 替换 / 取消”。
+- `DownloadManager.retargetSavedPaths(from, to)`：重命名/移动后把 completed 任务的
+  `savedPath` 按等值或前缀改写，并持久化；测试在 `test/local_file_retarget_test.dart`。
+  删除时确认框会提示受影响的下载记录数（`下载记录将显示文件不存在`）。
+- `LocalFilesPage`：工具栏「＋」（新建文件夹 / 导入文件）；行菜单（解压… / 分享 / 重命名 /
+  移动到… / 删除）；长按进入多选，全选、取消、底部“删除 (N)”；批量删除逐项统计失败；
+  解压此页归档文件复用 `ArchiveExtractDialog`，成功后进入解压目录。未知类型点击改为提示
+  “暂不支持预览此类型的文件，可使用分享”，不再调用 openWith。移动对话框支持在 root 内选
+  子目录，并显示“不能移动到自身或子目录 / 文件已经在这个文件夹中”。
+- **移除“用其他应用打开”**：`downloads_page.dart` 的详情菜单项、行内更多菜单项、详情
+  sheet 的 ListTile 及 `open-with` 分派全部删除；`_externalFileAction` 收敛为只分享的
+  `_share`。`local_files_page.dart` 的菜单项和未知类型回退也删除。相关 widget 测试已改。
+- 归档读取：新增 `archive_contents.dart`（`ArchiveContents` 接口）、`archive_opener.dart`
+  （按魔数分派）、`tar_reader.dart`。`ArchiveFormat` 增加 `tar`、`tarGz`；
+  `archive_format.dart` 识别 512 字节 tar 头（校验和，含 signed 约定）与 gzip (`1F 8B`)、
+  `isSupportedArchiveName()`（zip/dzip/tar/tar.gz/tgz，不含 7z/rar）。`archive_extractor.dart`
+  与 `archive_extract_dialog.dart` 改用 `openArchiveContents`；现有 zip/dzip 逻辑不变。
+- tar 读取器：随机访问 512 字节头，支持 ustar prefix、PAX extended（path/size）、GNU 长名
+  ('L')、目录、长文件名；符号链接/硬链接/特殊类型标记 `isSymlink` 由现有 extractor 跳过；
+  `tar.gz` 先流式解到 `systemTemp` 的临时 tar，再复用 tar 读取器，`close()` 删除临时目录；
+  打开失败也会清理。tar 无 CRC，只按声明长度流式读并在越界/截断时报错；路径安全仍走
+  `archiveEntryRelativePath` 与同一 staging 逻辑。**7z 仍不在支持列表**。
+- 测试（本次实跑，容器内）：新增/更新
+  `archive_tar_test.dart`（6）、`local_file_operations_test.dart`（6）、
+  `local_files_operations_widget_test.dart`（4）、`local_file_retarget_test.dart`（1）；
+  与 `archive_*`、`local_files_page_test`、`download_file_actions_widget_test`、
+  `text_preview_test` 合计 11 个文件 **64 个测试通过**（`flutter test --no-pub --concurrency 2`）。
+  全仓 `flutter analyze --no-pub` 无问题。没有重新跑 `widget_test` 等全部回归；本次只改了
+  已列出的测试和文件页/下载页菜单，无 tab 索引变化。
+- 限制：Zip64/ZipCrypto 仍拒绝；tar.gz 需要约等于解压后 tar 大小的临时空间；7z 仍提示
+  不支持（菜单不显示，但其 FileKind 还是 archive，会落未知类型提示）。

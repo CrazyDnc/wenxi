@@ -2225,6 +2225,31 @@ class DownloadManager extends ChangeNotifier {
     await _persist(completedDownload: id);
   }
 
+  /// Keeps completed download records pointing at a file after the Files page
+  /// renames or moves it (or a folder containing it). Returns how many tasks
+  /// were updated; the private map is updated before one durable persist.
+  Future<int> retargetSavedPaths(String from, String to) async {
+    var changed = 0;
+    for (final task in _tasks.values.toList()) {
+      final saved = task.savedPath;
+      if (saved == null || saved.isEmpty) continue;
+      final String next;
+      if (p.equals(saved, from)) {
+        next = to;
+      } else if (p.isWithin(from, saved)) {
+        next = p.join(to, p.relative(saved, from: from));
+      } else {
+        continue;
+      }
+      _tasks[task.id] = task.update({'savedPath': next});
+      changed++;
+    }
+    if (changed == 0) return 0;
+    notifyListeners();
+    await _persist();
+    return changed;
+  }
+
   Future<void> _cleanCompletedDownload(String id) async {
     await engine.remove(id);
     final cleaned = await (_cacheAccess[id] ??= AsyncGate()).run(() async {

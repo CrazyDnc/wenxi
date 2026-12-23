@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../app_services.dart';
+import '../archive/archive_extractor.dart';
+import '../archive/archive_format.dart';
 import '../core/json.dart';
+import '../data/local_file_operations.dart';
+import '../platform/desktop_actions.dart';
 import '../platform/completed_file_actions.dart';
 import '../playback/playback_sources.dart';
 import '../preview/document_format.dart';
 import 'app_popup_menu.dart';
+import 'archive_extract_dialog.dart';
 import 'common.dart';
 import 'document_preview.dart';
 import 'player_page.dart';
@@ -53,6 +59,13 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   String? _error;
   bool _loading = false;
   int _generation = 0;
+  bool _selectionMode = false;
+  final _selectedPaths = <String>{};
+
+  LocalFileOperations? get _operations {
+    final root = _root;
+    return root == null ? null : LocalFileOperations(root);
+  }
 
   @override
   void initState() {
@@ -163,6 +176,9 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       setState(() {
         _entries = entries;
         _loading = false;
+        final present = entries.map((entry) => entry.path).toSet();
+        _selectedPaths.removeWhere((path) => !present.contains(path));
+        if (_selectedPaths.isEmpty) _selectionMode = false;
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -178,6 +194,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     setState(() {
       _current = path;
       _entries = null;
+      _selectionMode = false;
+      _selectedPaths.clear();
     });
     unawaited(_load());
   }
@@ -209,12 +227,68 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     return Column(
       key: const PageStorageKey('local-files-page'),
       children: [
-        _buildToolbar(colors),
+        if (_selectionMode)
+          _buildSelectionHeader(colors)
+        else
+          _buildToolbar(colors),
         Divider(height: 1, color: border(context)),
         Expanded(child: _buildBody(colors)),
+        if (_selectionMode) _buildSelectionBar(colors),
       ],
     );
   }
+
+  Widget _buildSelectionHeader(ColorScheme colors) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 2, 8, 2),
+    child: Row(
+      children: [
+        IconButton(
+          key: const Key('local-files-selection-close'),
+          tooltip: '取消选择',
+          onPressed: _exitSelection,
+          icon: const Icon(CupertinoIcons.xmark),
+        ),
+        Expanded(
+          child: Text(
+            '已选 ${_selectedPaths.length} 项',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        TextButton(
+          key: const Key('local-files-select-all'),
+          onPressed: () {
+            final entries = _entries;
+            if (entries == null) return;
+            setState(() {
+              _selectedPaths.addAll(entries.map((entry) => entry.path));
+            });
+          },
+          child: const Text('全选'),
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildSelectionBar(ColorScheme colors) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            '删除后不可恢复',
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+        ),
+        TextButton.icon(
+          key: const Key('local-files-delete-selected'),
+          style: TextButton.styleFrom(foregroundColor: colors.error),
+          onPressed: _selectedPaths.isEmpty ? null : _deleteSelected,
+          icon: const Icon(CupertinoIcons.trash),
+          label: Text('删除 (${_selectedPaths.length})'),
+        ),
+      ],
+    ),
+  );
 
   Widget _buildToolbar(ColorScheme colors) {
     final root = _root, current = _current;
@@ -284,6 +358,26 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             onPressed: _loading ? null : _load,
             icon: const Icon(CupertinoIcons.arrow_clockwise),
           ),
+          AppPopupMenuButton<String>(
+            key: const Key('local-files-add'),
+            tooltip: '新建或导入',
+            icon: CupertinoIcons.add,
+            actions: const [
+              AppMenuAction(
+                value: 'new-folder',
+                label: '新建文件夹',
+                icon: CupertinoIcons.folder_badge_plus,
+              ),
+              AppMenuAction(
+                value: 'import',
+                label: '导入文件',
+                icon: CupertinoIcons.arrow_down_doc,
+              ),
+            ],
+            onSelected: (action) => action == 'new-folder'
+                ? unawaited(_newFolder())
+                : unawaited(_importFile()),
+          ),
         ],
       ),
     );
@@ -351,9 +445,18 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   }
 
   Widget _buildRow(_LocalFile entry, ColorScheme colors) {
+    final selected = _selectedPaths.contains(entry.path);
     return InkWell(
       key: ValueKey('local-file-${entry.name}'),
-      onTap: () => _activate(entry),
+      onTap: () =>
+          _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
+      onLongPress: () {
+        if (_selectionMode) return;
+        setState(() {
+          _selectionMode = true;
+          _selectedPaths.add(entry.path);
+        });
+      },
       child: Container(
         constraints: const BoxConstraints(minHeight: 56),
         padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
@@ -362,6 +465,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         ),
         child: Row(
           children: [
+            if (_selectionMode)
+              Checkbox(
+                value: selected,
+                onChanged: (_) => _toggleSelected(entry.path),
+              ),
             FileGlyph(entry.name, directory: entry.isDirectory, size: 30),
             const SizedBox(width: 10),
             Expanded(
@@ -385,34 +493,330 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                 ],
               ),
             ),
-            if (entry.isDirectory)
-              const Padding(
-                padding: EdgeInsets.only(right: 10),
-                child: Icon(CupertinoIcons.chevron_right, size: 18),
-              )
-            else
+            if (!_selectionMode)
               AppPopupMenuButton<String>(
                 key: ValueKey('local-file-menu-${entry.name}'),
                 tooltip: '文件操作',
                 icon: CupertinoIcons.ellipsis,
-                actions: const [
-                  AppMenuAction(
-                    value: 'open-with',
-                    label: '用其他应用打开',
-                    icon: CupertinoIcons.arrow_up_right_square,
+                actions: [
+                  if (!entry.isDirectory && isSupportedArchiveName(entry.name))
+                    const AppMenuAction(
+                      value: 'extract',
+                      label: '解压…',
+                      icon: CupertinoIcons.archivebox,
+                    ),
+                  if (!entry.isDirectory)
+                    const AppMenuAction(
+                      value: 'share',
+                      label: '分享文件',
+                      icon: CupertinoIcons.share,
+                    ),
+                  const AppMenuAction(
+                    value: 'rename',
+                    label: '重命名',
+                    icon: CupertinoIcons.pencil,
                   ),
-                  AppMenuAction(
-                    value: 'share',
-                    label: '分享文件',
-                    icon: CupertinoIcons.share,
+                  const AppMenuAction(
+                    value: 'move',
+                    label: '移动到…',
+                    icon: CupertinoIcons.folder,
+                  ),
+                  const AppMenuAction(
+                    value: 'delete',
+                    label: '删除',
+                    icon: CupertinoIcons.trash,
+                    destructive: true,
                   ),
                 ],
-                onSelected: (action) => _fileAction(entry, action),
+                onSelected: (action) => _entryAction(entry, action),
               ),
           ],
         ),
       ),
     );
+  }
+
+  void _toggleSelected(String path) {
+    setState(() {
+      _selectionMode = true;
+      if (!_selectedPaths.add(path)) _selectedPaths.remove(path);
+      if (_selectedPaths.isEmpty) _selectionMode = false;
+    });
+  }
+
+  void _exitSelection() {
+    setState(() {
+      _selectionMode = false;
+      _selectedPaths.clear();
+    });
+  }
+
+  Future<void> _entryAction(_LocalFile entry, String action) async {
+    switch (action) {
+      case 'extract':
+        await _extract(entry);
+      case 'share':
+        await _share(entry);
+      case 'rename':
+        await _rename(entry);
+      case 'move':
+        await _move(entry);
+      case 'delete':
+        await _deleteEntries([entry]);
+    }
+  }
+
+  Future<void> _extract(_LocalFile entry) async {
+    final result = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ArchiveExtractDialog(
+        archivePath: entry.path,
+        parentDirectory: p.dirname(entry.path),
+        folderName: archiveFolderNameFromPath(entry.path),
+        freeBytes: widget.services.files.freeBytes,
+        onReveal: Platform.isMacOS
+            ? (directory) =>
+                  revealDesktopFile(directory, widget.services.windows)
+            : null,
+      ),
+    );
+    if (!mounted) return;
+    if (result != null) {
+      _openDirectory(result);
+    } else {
+      await _load();
+    }
+  }
+
+  Future<void> _share(_LocalFile entry) async {
+    try {
+      final box = context.findRenderObject() as RenderBox?;
+      final origin = box != null && box.hasSize && !box.size.isEmpty
+          ? box.localToGlobal(Offset.zero) & box.size
+          : null;
+      await _actions.share(entry.path, entry.name, origin: origin);
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    }
+  }
+
+  Future<void> _newFolder() async {
+    final directory = _current;
+    final ops = _operations;
+    if (directory == null || ops == null) return;
+    final input = await askText(context, '新建文件夹', hint: '文件夹名称');
+    if (!mounted || input == null) return;
+    final name = input.trim();
+    final error = validateLocalFileName(name);
+    if (error != null) {
+      message(context, error);
+      return;
+    }
+    try {
+      await ops.createFolder(directory, name);
+      if (!mounted) return;
+      await _load();
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    }
+  }
+
+  Future<void> _importFile() async {
+    final directory = _current;
+    final ops = _operations;
+    if (directory == null || ops == null) return;
+    XFile? picked;
+    try {
+      picked = await openFile(
+        acceptedTypeGroups: const [XTypeGroup(label: '所有文件')],
+      );
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+      return;
+    }
+    if (!mounted || picked == null) return;
+    final source = File(picked.path);
+    if (!await source.exists()) {
+      if (mounted) message(context, '选择的文件不存在');
+      return;
+    }
+    final preferred = localFilesImportName(p.basename(picked.path));
+    var name = preferred;
+    var replace = false;
+    final existing = p.join(directory, name);
+    if (await FileSystemEntity.type(existing, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      if (!mounted) return;
+      final choice = await _askImportConflict(name);
+      if (choice == null || !mounted) return;
+      if (choice == 'replace') {
+        replace = true;
+      } else {
+        name = await ops.availableName(directory, preferred);
+      }
+    }
+    try {
+      final size = await source.length();
+      final free = await widget.services.files.freeBytes(directory);
+      if (free >= 0 && free < size + 1024 * 1024) {
+        if (mounted) message(context, '剩余空间不足');
+        return;
+      }
+    } catch (_) {}
+    try {
+      await ops.importFile(
+        picked.path,
+        directory,
+        name: name,
+        replace: replace,
+      );
+      if (!mounted) return;
+      await _load();
+      if (mounted) message(context, '已导入 $name');
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    }
+  }
+
+  Future<String?> _askImportConflict(String name) => showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('同名文件已存在'),
+      content: Text('要导入的“$name”已存在。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, 'keep'),
+          child: const Text('保留两者'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, 'replace'),
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(dialogContext).colorScheme.error,
+          ),
+          child: const Text('替换'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _rename(_LocalFile entry) async {
+    final ops = _operations;
+    if (ops == null) return;
+    final input = await askText(context, '重命名', initial: entry.name);
+    if (!mounted || input == null) return;
+    final name = input.trim();
+    if (name == entry.name) return;
+    final error = validateLocalFileName(name);
+    if (error != null) {
+      message(context, error);
+      return;
+    }
+    try {
+      final next = await ops.rename(entry.path, name);
+      await widget.services.downloads.retargetSavedPaths(entry.path, next);
+      if (!mounted) return;
+      await _load();
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    }
+  }
+
+  Future<void> _move(_LocalFile entry) async {
+    final ops = _operations;
+    final root = _root;
+    if (ops == null || root == null) return;
+    final destination = await showDialog<String>(
+      context: context,
+      builder: (_) => _MoveDestinationDialog(
+        root: root,
+        initialDirectory: p.dirname(entry.path),
+        sourcePath: entry.path,
+        sourceIsDirectory: entry.isDirectory,
+      ),
+    );
+    if (!mounted || destination == null) return;
+    try {
+      final next = await ops.move(entry.path, destination);
+      await widget.services.downloads.retargetSavedPaths(entry.path, next);
+      if (!mounted) return;
+      await _load();
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    }
+  }
+
+  Future<void> _deleteSelected() async {
+    final entries = _entries;
+    if (entries == null) return;
+    await _deleteEntries(
+      entries
+          .where((entry) => _selectedPaths.contains(entry.path))
+          .toList(growable: false),
+    );
+  }
+
+  int _downloadReferenceCount(List<_LocalFile> entries) {
+    var count = 0;
+    for (final task in widget.services.downloads.tasks) {
+      final saved = task.savedPath;
+      if (saved == null || saved.isEmpty) continue;
+      if (entries.any(
+        (entry) => p.equals(entry.path, saved) || p.isWithin(entry.path, saved),
+      )) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  Future<void> _deleteEntries(List<_LocalFile> entries) async {
+    final ops = _operations;
+    if (ops == null || entries.isEmpty) return;
+    final refs = _downloadReferenceCount(entries);
+    final names = entries.take(4).map((entry) => entry.name).join('、');
+    final more = entries.length > 4 ? ' 等 ${entries.length} 项' : '';
+    final what = entries.length == 1 ? '“$names”' : '“$names”$more';
+    final body =
+        '$what 删除后不可恢复。'
+        '${refs > 0 ? '\n其中 $refs 条下载记录将显示“文件不存在”。' : ''}';
+    final approved = await confirm(
+      context,
+      '删除 ${entries.length} 项？',
+      body,
+      action: '删除',
+      destructive: true,
+    );
+    if (!approved || !mounted) return;
+    var deleted = 0;
+    String? firstError;
+    for (final entry in entries) {
+      try {
+        await ops.delete(entry.path);
+        deleted++;
+      } catch (error) {
+        firstError ??= errorText(error);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _selectionMode = false;
+      _selectedPaths.clear();
+    });
+    await _load();
+    if (!mounted) return;
+    if (deleted == entries.length) {
+      message(context, '已删除 $deleted 项');
+    } else {
+      message(
+        context,
+        '已删除 $deleted 项，${entries.length - deleted} 项失败：${firstError ?? '未知错误'}',
+      );
+    }
   }
 
   Future<void> _activate(_LocalFile entry) async {
@@ -469,23 +873,173 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       }
       return;
     }
-    await _fileAction(entry, 'open-with');
+    if (!mounted) return;
+    message(context, '暂不支持预览此类型的文件，可使用分享');
+  }
+}
+
+class _MoveDestinationDialog extends StatefulWidget {
+  const _MoveDestinationDialog({
+    required this.root,
+    required this.initialDirectory,
+    required this.sourcePath,
+    required this.sourceIsDirectory,
+  });
+
+  final String root, initialDirectory, sourcePath;
+  final bool sourceIsDirectory;
+
+  @override
+  State<_MoveDestinationDialog> createState() => _MoveDestinationDialogState();
+}
+
+class _MoveDestinationDialogState extends State<_MoveDestinationDialog> {
+  late String _current = widget.initialDirectory;
+  List<Directory> _folders = const [];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
   }
 
-  Future<void> _fileAction(_LocalFile entry, String action) async {
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      if (action == 'share') {
-        final box = context.findRenderObject() as RenderBox?;
-        final origin = box != null && box.hasSize && !box.size.isEmpty
-            ? box.localToGlobal(Offset.zero) & box.size
-            : null;
-        await _actions.share(entry.path, entry.name, origin: origin);
-      } else {
-        await _actions.openWith(entry.path, entry.name);
-      }
+      final dirs = await Directory(_current)
+          .list(followLinks: false)
+          .where(
+            (entity) =>
+                entity is Directory && !p.basename(entity.path).startsWith('.'),
+          )
+          .cast<Directory>()
+          .toList();
+      dirs.sort(
+        (a, b) => p
+            .basename(a.path)
+            .toLowerCase()
+            .compareTo(p.basename(b.path).toLowerCase()),
+      );
+      if (!mounted) return;
+      setState(() {
+        _folders = dirs;
+        _loading = false;
+      });
     } catch (error) {
-      if (mounted) message(context, errorText(error));
+      if (!mounted) return;
+      setState(() {
+        _folders = const [];
+        _loading = false;
+        _error = errorText(error);
+      });
     }
+  }
+
+  void _enter(String path) {
+    setState(() {
+      _current = path;
+      _folders = const [];
+    });
+    _load();
+  }
+
+  bool get _sameParent => p.equals(_current, p.dirname(widget.sourcePath));
+
+  bool get _insideSource =>
+      widget.sourceIsDirectory &&
+      (p.equals(_current, widget.sourcePath) ||
+          p.isWithin(widget.sourcePath, _current));
+
+  bool get _canMove => !_sameParent && !_insideSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final relative = p.relative(_current, from: widget.root);
+    final label = relative == '.' ? p.basename(widget.root) : relative;
+    return AlertDialog(
+      title: const Text('移动到'),
+      content: SizedBox(
+        width: 360,
+        height: 360,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                if (!p.equals(_current, widget.root))
+                  IconButton(
+                    key: const Key('local-files-move-up'),
+                    tooltip: '上一级',
+                    onPressed: () => _enter(p.dirname(_current)),
+                    icon: const Icon(CupertinoIcons.chevron_left),
+                  ),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            const Divider(),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                  ? Center(child: Text(_error!, textAlign: TextAlign.center))
+                  : _folders.isEmpty
+                  ? const Center(child: Text('没有子文件夹'))
+                  : ListView.builder(
+                      itemCount: _folders.length,
+                      itemBuilder: (context, index) {
+                        final folder = _folders[index];
+                        return ListTile(
+                          key: ValueKey(
+                            'move-folder-${p.basename(folder.path)}',
+                          ),
+                          title: Text(p.basename(folder.path)),
+                          trailing: const Icon(
+                            CupertinoIcons.chevron_right,
+                            size: 18,
+                          ),
+                          onTap: () => _enter(folder.path),
+                        );
+                      },
+                    ),
+            ),
+            if (!_canMove)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _insideSource ? '不能移动到自身或子目录' : '文件已经在这个文件夹中',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('local-files-move-here'),
+          onPressed: _canMove ? () => Navigator.pop(context, _current) : null,
+          child: const Text('移动到这里'),
+        ),
+      ],
+    );
   }
 }
 

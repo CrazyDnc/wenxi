@@ -8,7 +8,7 @@ import 'package:path/path.dart' as p;
 import '../core/json.dart';
 import 'archive_entry.dart';
 import 'archive_path_guard.dart';
-import 'archive_reader.dart';
+import 'archive_opener.dart';
 
 /// One extraction job's inputs. It only contains plain values so it can be sent
 /// to a worker isolate; no `RandomAccessFile`, streams or callbacks travel here.
@@ -87,7 +87,7 @@ Future<ArchiveExtractionResult> runArchiveExtraction(
   required void Function(ArchiveExtractionProgress progress) onProgress,
   required bool Function() isCancelled,
 }) async {
-  final reader = await ArchiveReader.open(request.archivePath);
+  final reader = await openArchiveContents(request.archivePath);
   final parent = Directory(request.parentDirectory);
   final stamp =
       '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-'

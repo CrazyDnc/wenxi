@@ -16,12 +16,6 @@ class _FileActions extends CompletedFileActions {
   final calls = <(String, String, String)>[];
   Completer<void>? pending;
   @override
-  Future<void> openWith(String path, String name, {Rect? origin}) async {
-    calls.add(('open-with', path, name));
-    if (pending != null) await pending!.future;
-  }
-
-  @override
   Future<void> share(String path, String name, {Rect? origin}) async {
     calls.add(('share', path, name));
     expect(origin, isNotNull);
@@ -133,17 +127,22 @@ void main() {
   }
 
   testWidgets(
-    'Completed APK, video, text and archives expose sharing and app selection',
+    'Completed APK, video, text and archives expose sharing but not app selection',
     (tester) async {
       final fixture = await render(tester);
       for (final name in ['app.apk', 'movie.mp4', 'notes.txt', 'archive.zip']) {
-        await choose(tester, name, '用其他应用打开');
-        expect(fixture.actions.calls.last.$1, 'open-with');
-        expect(fixture.actions.calls.last.$3, name);
         await choose(tester, name, '分享文件');
         expect(fixture.actions.calls.last.$1, 'share');
         expect(fixture.actions.calls.last.$3, name);
       }
+      await tester.tap(
+        find.byKey(const ValueKey('download-file-actions-app-apk')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('用其他应用打开'), findsNothing);
+      expect(find.text('分享文件'), findsOneWidget);
+      Navigator.of(tester.element(find.text('分享文件'))).pop();
+      await tester.pumpAndSettle();
       expect(fixture.played, isEmpty);
       expect(
         find.byKey(const ValueKey('download-file-actions-unfinished')),
@@ -155,18 +154,17 @@ void main() {
   );
 
   testWidgets(
-    'Details include app selection while the existing video play button still plays',
+    'Details still offer sharing while the existing video play button plays',
     (tester) async {
       final fixture = await render(tester);
       await tester.tap(find.byKey(const ValueKey('download-row-movie-mp4')));
       await tester.pumpAndSettle();
-      expect(find.text('分享文件'), findsOneWidget);
-      await tester.tap(find.text('用其他应用打开'));
+      expect(find.text('分享文件'), findsWidgets);
+      expect(find.text('用其他应用打开'), findsNothing);
+      Navigator.of(tester.element(find.text('分享文件').first)).pop();
       await tester.pumpAndSettle();
-      expect(fixture.actions.calls.single.$1, 'open-with');
-      final row = find.byKey(const ValueKey('download-row-movie-mp4'));
       await tester.tap(
-        find.descendant(of: row, matching: find.byType(IconButton)).first,
+        find.byKey(const ValueKey('download-primary-action-movie-mp4')),
       );
       await tester.pumpAndSettle();
       expect(fixture.played, ['movie-mp4']);
@@ -204,12 +202,12 @@ void main() {
       fixture.actions.pending = Completer<void>();
       await choose(tester, 'app.apk', '分享文件');
       expect(find.byType(AlertDialog), findsNothing);
-      await choose(tester, 'movie.mp4', '用其他应用打开');
+      await choose(tester, 'movie.mp4', '分享文件');
       expect(fixture.actions.calls, hasLength(1));
       fixture.actions.pending!.complete();
       fixture.actions.pending = null;
       await tester.pumpAndSettle();
-      await choose(tester, 'movie.mp4', '用其他应用打开');
+      await choose(tester, 'movie.mp4', '分享文件');
       expect(fixture.actions.calls, hasLength(2));
     },
   );
@@ -218,7 +216,7 @@ void main() {
     'More file actions remain reachable on narrow screens with large text',
     (tester) async {
       await render(tester, size: const Size(320, 700), textScale: 1.8);
-      await choose(tester, 'app.apk', '用其他应用打开');
+      await choose(tester, 'app.apk', '分享文件');
       expect(tester.takeException(), isNull);
     },
   );
@@ -232,7 +230,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('解压…'), findsNothing);
-    Navigator.of(tester.element(find.text('用其他应用打开'))).pop();
+    expect(find.text('用其他应用打开'), findsNothing);
+    Navigator.of(tester.element(find.text('分享文件'))).pop();
     await tester.pumpAndSettle();
     await tester.tap(
       find.byKey(const ValueKey('download-file-actions-archive-zip')),
