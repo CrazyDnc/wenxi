@@ -386,3 +386,17 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   已列出的测试和文件页/下载页菜单，无 tab 索引变化。
 - 限制：Zip64/ZipCrypto 仍拒绝；tar.gz 需要约等于解压后 tar 大小的临时空间；7z 仍提示
   不支持（菜单不显示，但其 FileKind 还是 archive，会落未知类型提示）。
+
+### 2026-12-24：文件增删改 + tar 版本 iOS CI
+
+- `9ab83f7` 的第一次 dispatch（51386265815）又在 `macos-15-intel` 排队约 15 分钟后被取消，
+  steps=0；重试 51389463122 被分配到 Intel runner 并跑到结束。步骤 7–9 成功生成 artifact
+  `ios-arm64-unsigned-test`（id 17688686424，40,137,214 字节），结论仍是 failure：步骤 11
+  的模拟器冒烟失败（与之前历次一样，iOS device build 已完成）。
+- 用 10 段并发 Range 下载 artifact，解压校验：`asterlink-2.4.5+245-ios-arm64-unsigned.ipa`
+  的 SHA-256 `dda8b40518ca1ed72d5cdcb51c740743ff1d1604766cdacb07c75a6d4473e8c7` 与
+  `SHA256SUMS.txt` 一致；App 二进制中可检索到 `local-files-add` 和 `TAR.GZ`，确认包含
+  文件页增删改和 tar.gz 支持。
+- 已再 `open -a Sideloadly <新 ipa>`：installations 新记录 id 16 在 01:39:32 更新完成，
+  `last_error` 为空、`failures_count=0`，stored_files id 14 为该 IPA；手机端是否已经显示
+  文件页的操作菜单、批量删除与 tar 解压入口待用户确认。
