@@ -70,6 +70,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   @override
   void initState() {
     super.initState();
+    widget.services.localFilesSelection.value = false;
     widget.services.localFilesNavigation.addListener(_onNavigationRequest);
     _root = widget.services.files.localFilesRoot;
     _current = _root;
@@ -85,11 +86,25 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   void didUpdateWidget(LocalFilesPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active) unawaited(_load());
+    if (!widget.active && oldWidget.active && _selectionMode) {
+      _selectionMode = false;
+      _selectedPaths.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _syncSelection();
+        } else if (widget.services.localFilesSelection.value) {
+          widget.services.localFilesSelection.value = false;
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     widget.services.localFilesNavigation.removeListener(_onNavigationRequest);
+    if (widget.services.localFilesSelection.value) {
+      widget.services.localFilesSelection.value = false;
+    }
     super.dispose();
   }
 
@@ -180,6 +195,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         _selectedPaths.removeWhere((path) => !present.contains(path));
         if (_selectedPaths.isEmpty) _selectionMode = false;
       });
+      _syncSelection();
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -197,6 +213,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       _selectionMode = false;
       _selectedPaths.clear();
     });
+    _syncSelection();
     unawaited(_load());
   }
 
@@ -224,17 +241,23 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Column(
-      key: const PageStorageKey('local-files-page'),
-      children: [
-        if (_selectionMode)
-          _buildSelectionHeader(colors)
-        else
-          _buildToolbar(colors),
-        Divider(height: 1, color: border(context)),
-        Expanded(child: _buildBody(colors)),
-        if (_selectionMode) _buildSelectionBar(colors),
-      ],
+    return PopScope(
+      canPop: !_selectionMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionMode) _exitSelection();
+      },
+      child: Column(
+        key: const PageStorageKey('local-files-page'),
+        children: [
+          if (_selectionMode)
+            _buildSelectionHeader(colors)
+          else
+            _buildToolbar(colors),
+          Divider(height: 1, color: border(context)),
+          Expanded(child: _buildBody(colors)),
+          if (_selectionMode) _buildSelectionBar(colors),
+        ],
+      ),
     );
   }
 
@@ -269,24 +292,36 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     ),
   );
 
-  Widget _buildSelectionBar(ColorScheme colors) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            '删除后不可恢复',
-            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-          ),
+  Widget _buildSelectionBar(ColorScheme colors) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: backgroundSurface(context),
+      border: Border(top: BorderSide(color: border(context), width: .5)),
+    ),
+    child: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '删除后不可恢复',
+                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+              ),
+            ),
+            FilledButton.icon(
+              key: const Key('local-files-delete-selected'),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error,
+                foregroundColor: colors.onError,
+              ),
+              onPressed: _selectedPaths.isEmpty ? null : _deleteSelected,
+              icon: const Icon(CupertinoIcons.trash, size: 18),
+              label: Text('删除 (${_selectedPaths.length})'),
+            ),
+          ],
         ),
-        TextButton.icon(
-          key: const Key('local-files-delete-selected'),
-          style: TextButton.styleFrom(foregroundColor: colors.error),
-          onPressed: _selectedPaths.isEmpty ? null : _deleteSelected,
-          icon: const Icon(CupertinoIcons.trash),
-          label: Text('删除 (${_selectedPaths.length})'),
-        ),
-      ],
+      ),
     ),
   );
 
@@ -456,6 +491,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
           _selectionMode = true;
           _selectedPaths.add(entry.path);
         });
+        _syncSelection();
       },
       child: Container(
         constraints: const BoxConstraints(minHeight: 56),
@@ -542,6 +578,14 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       if (!_selectedPaths.add(path)) _selectedPaths.remove(path);
       if (_selectedPaths.isEmpty) _selectionMode = false;
     });
+    _syncSelection();
+  }
+
+  void _syncSelection() {
+    final selecting = _selectionMode && _selectedPaths.isNotEmpty;
+    if (widget.services.localFilesSelection.value != selecting) {
+      widget.services.localFilesSelection.value = selecting;
+    }
   }
 
   void _exitSelection() {
@@ -549,6 +593,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       _selectionMode = false;
       _selectedPaths.clear();
     });
+    _syncSelection();
   }
 
   Future<void> _entryAction(_LocalFile entry, String action) async {
@@ -807,6 +852,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       _selectionMode = false;
       _selectedPaths.clear();
     });
+    _syncSelection();
     await _load();
     if (!mounted) return;
     if (deleted == entries.length) {

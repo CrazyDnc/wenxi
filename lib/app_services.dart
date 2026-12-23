@@ -491,6 +491,10 @@ class AppServices extends ChangeNotifier {
   final localFilesNavigation = ValueNotifier<int>(0);
   String? localFilesTarget;
 
+  /// True while the Files tab is in multi-select mode. MainShell hides the
+  /// floating bottom navigation so the page's delete bar owns that space.
+  final localFilesSelection = ValueNotifier<bool>(false);
+
   late final ParserRuleHub parserRules;
   late final RemoteSources sources;
   late final ResourceSearch resourceSearch;
@@ -1256,6 +1260,7 @@ class AppServices extends ChangeNotifier {
     resourceNavigation.dispose();
     lanNavigation.dispose();
     localFilesNavigation.dispose();
+    localFilesSelection.dispose();
     transferTab.dispose();
     guestDownloadNotice.dispose();
     mobileDataDownloads.dispose();

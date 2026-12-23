@@ -367,6 +367,7 @@ class _MainShellState extends State<MainShell>
   void _swipePage(DragEndDetails details) {
     final distance = _pageSwipeDistance;
     _pageSwipeDistance = 0;
+    if (widget.services.localFilesSelection.value) return;
     final threshold = (MediaQuery.sizeOf(context).width * .18).clamp(48, 96);
     final velocity = details.primaryVelocity ?? 0;
     if (distance.abs() < threshold &&
@@ -396,6 +397,9 @@ class _MainShellState extends State<MainShell>
     widget.services.browserReturnNavigation.addListener(_returnToBrowser);
     widget.services.resourceNavigation.addListener(_showResources);
     widget.services.localFilesNavigation.addListener(_showLocalFiles);
+    widget.services.localFilesSelection.addListener(
+      _localFilesSelectionChanged,
+    );
     widget.services.lanNavigation.addListener(_showLan);
     widget.services.transferTab.addListener(_transferTabChanged);
     widget.services.externalOpens.addListener(_externalAvailable);
@@ -634,6 +638,10 @@ class _MainShellState extends State<MainShell>
     DiagnosticLog.event('ui.tab', fields: {'tab': 'files'});
   }
 
+  void _localFilesSelectionChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _showLan() => unawaited(_openLan());
 
   Future<void> _openLan() async {
@@ -811,6 +819,9 @@ class _MainShellState extends State<MainShell>
     widget.services.browserReturnNavigation.removeListener(_returnToBrowser);
     widget.services.resourceNavigation.removeListener(_showResources);
     widget.services.localFilesNavigation.removeListener(_showLocalFiles);
+    widget.services.localFilesSelection.removeListener(
+      _localFilesSelectionChanged,
+    );
     widget.services.lanNavigation.removeListener(_showLan);
     widget.services.transferTab.removeListener(_transferTabChanged);
     widget.services.externalOpens.removeListener(_externalAvailable);
@@ -1303,7 +1314,8 @@ class _MainShellState extends State<MainShell>
                       ),
                     ),
                   ),
-                  bottomNavigationBar: rail
+                  bottomNavigationBar:
+                      rail || widget.services.localFilesSelection.value
                       ? null
                       : _navigation(context, rail: false),
                 );

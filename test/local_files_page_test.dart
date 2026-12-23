@@ -138,4 +138,55 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'selection mode hides the floating navigation and restores it on exit',
+    (tester) async {
+      final fixture = await BrowserUiFixture.create();
+      try {
+        final saved = Directory(p.join(fixture.directory.path, 'saved'));
+        await tester.runAsync(() async {
+          await saved.create(recursive: true);
+          await File(p.join(saved.path, 'note.txt')).writeAsString('note');
+        });
+        await tester.pumpWidget(AsterLinkApp(fixture.services, initialTab: 4));
+        await tester.pump();
+        await _waitForFiles(tester, find.text('note.txt'));
+        expect(find.byKey(const ValueKey('navigation-4')), findsOneWidget);
+        expect(
+          find.byKey(const Key('local-files-delete-selected')),
+          findsNothing,
+        );
+
+        await tester.longPress(
+          find.byKey(const ValueKey('local-file-note.txt')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 项'), findsOneWidget);
+        expect(
+          find.byKey(const Key('local-files-delete-selected')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('navigation-4')), findsNothing);
+
+        await tester.drag(
+          find.byKey(const Key('main-page-swipe-area')),
+          const Offset(-300, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const PageStorageKey('local-files-page')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('local-files-selection-close')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('navigation-4')), findsOneWidget);
+        expect(find.text('已选 1 项'), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await fixture.close();
+      }
+    },
+  );
 }

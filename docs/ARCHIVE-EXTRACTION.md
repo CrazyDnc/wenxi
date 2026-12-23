@@ -400,3 +400,22 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 已再 `open -a Sideloadly <新 ipa>`：installations 新记录 id 16 在 01:39:32 更新完成，
   `last_error` 为空、`failures_count=0`，stored_files id 14 为该 IPA；手机端是否已经显示
   文件页的操作菜单、批量删除与 tar 解压入口待用户确认。
+
+### 2026-12-24：选择态底部操作栏（方案 A）
+
+- 现象：`LocalFilesPage` 的底部删除栏被 `MainShell` 的 `extendBody` 浮动底部导航盖住（截图
+  中“删除后不可恢复 / 删除 (7)”被胶囊导航压住）。
+- 采用方案 A：进入多选后**隐藏底部导航**，由文件页自己的操作栏占据底部。
+  - `AppServices.localFilesSelection`（`ValueNotifier<bool>`）记录选择态；`LocalFilesPage` 在
+    长按/勾选/全选/取消/删除完成/进入子目录/切换 tab（didUpdateWidget）等所有转换处以
+    `_syncSelection()` 同步；dispose 时复位，避免导航一直隐藏。
+  - `MainShell` 监听该 notifier，`bottomNavigationBar` 在选择态为 null；`_swipePage` 在选择态
+    直接返回，禁止左右滑动换 tab。异步 tab 切换后的 notifier 复位放在 post-frame，避免在
+    build 过程中触发父级 setState。
+  - 选择栏改为全宽并包在 `SafeArea(top: false)` 中：左侧“删除后不可恢复”，右侧红色
+    `FilledButton.icon`「删除 (N)」，key 仍为 `local-files-delete-selected`。
+  - `LocalFilesPage` 外层加 `PopScope`：选择态下系统返回只退出选择，不退出页面/应用。
+- 测试：`test/local_files_page_test.dart` 新增“selection mode hides the floating navigation
+  and restores it on exit”（含滑动不切 tab、X 退出后导航恢复），该文件 5 个测试通过；
+  `test/local_files_operations_widget_test.dart` 4 个仍通过；相关文件 `flutter analyze --no-pub`
+  无问题。未重新生成 IPA。
