@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     environment: ${{ (github.event_name == 'push' || inputs.official) && 'release' || '' }}
     timeout-minutes: 60
     env:
@@ -41,7 +41,6 @@ jobs:
           restore-keys: ios-arm64-go-1.24.7-
       - name: Verify source and configure iOS
         run: |
-          test "$(uname -m)" = arm64
           python tool/check_public_files.py --staged
           dart tool/sync_version.dart --check
           flutter config --no-enable-swift-package-manager
