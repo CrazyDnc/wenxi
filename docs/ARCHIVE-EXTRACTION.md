@@ -328,3 +328,8 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 为保证可以拿到新 IPA，顶层 `runs-on` 从 `macos-15` 改为 `macos-26`（GitHub 公开文档列出
   的 arm64 标签，macos-latest 当前也是 macos-26 arm64 池）；workflow 其他步骤未改。
   若 macos-26 仍被取消，只能等 GitHub 容量，不应把取消当作构建失败。
+- 随后 `macos-26` 的 run 51358507623 也在 `queued` 约 15 分钟后被取消（job `cancelled`，
+  steps 仍为 0）。说明当前 GitHub 的 macOS arm64 池整体拿不到机器。改试 Intel 池：
+  `runs-on: macos-15-intel`，并去掉仅允许 arm64 主机的 `uname -m` 断言（Go 仍交叉编译
+  arm64 iOS，Flutter 设备包仍为 arm64；Intel 主机不影响产物架构）。提交并触发
+  `workflow_dispatch`，其它步骤不变。
