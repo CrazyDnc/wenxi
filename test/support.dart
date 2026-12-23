@@ -108,6 +108,8 @@ class FakeNative extends NativeTransport {
 class FakeFiles extends FileAccess {
   FakeFiles(this.directory);
   final Directory directory;
+  @override
+  String? get localFilesRoot => directory.path;
   bool failDelete = false, failSave = false;
   int savedCount = 0;
   final availability = <String, FileAvailability>{};

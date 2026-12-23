@@ -170,7 +170,7 @@ void main() {
           ),
           child: AsterLinkApp(
             services,
-            initialTab: tab == 0 ? 0 : tab + 1,
+            initialTab: tab == 0 ? 0 : (tab == 3 ? 5 : tab + 1),
             fontFamily: systemFont ? 'FixtureUI' : null,
           ),
         ),
@@ -1282,9 +1282,22 @@ void main() {
       (1, 'resource-catalog-home'),
       (2, 'cloud-list'),
       (3, 'downloads'),
-      (4, 'mine'),
+      (4, 'local-files-page'),
+      (5, 'mine'),
     ]) {
       await tester.tap(find.byKey(ValueKey('navigation-$index')));
+      if (pageKey == 'local-files-page') {
+        // The Files page loads its directory asynchronously and shows an
+        // animating progress indicator meanwhile; let real IO finish first.
+        await tester.pump();
+        for (var i = 0; i < 50; i++) {
+          if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+      }
       await tester.pumpAndSettle();
       final page = find.byKey(PageStorageKey(pageKey));
       final bar = find.byKey(const Key('floating-navigation'));

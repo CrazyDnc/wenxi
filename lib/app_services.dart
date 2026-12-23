@@ -486,6 +486,11 @@ class AppServices extends ChangeNotifier {
   final lanNavigation = ValueNotifier<int>(0);
   final guestDownloadNotice = ValueNotifier<bool>(false);
 
+  /// Incremented when another screen asks the bottom "文件" tab to open a
+  /// directory; [localFilesTarget] is consumed by the files page.
+  final localFilesNavigation = ValueNotifier<int>(0);
+  String? localFilesTarget;
+
   late final ParserRuleHub parserRules;
   late final RemoteSources sources;
   late final ResourceSearch resourceSearch;
@@ -502,6 +507,12 @@ class AppServices extends ChangeNotifier {
     if (!_closed && !settings.hideGuestDownloadNotice) {
       guestDownloadNotice.value = true;
     }
+  }
+
+  void requestLocalFiles(String path) {
+    if (_closed) return;
+    localFilesTarget = path;
+    localFilesNavigation.value++;
   }
 
   void requestDownloadManager() {
@@ -1244,6 +1255,7 @@ class AppServices extends ChangeNotifier {
     _browserReturnCaptures.clear();
     resourceNavigation.dispose();
     lanNavigation.dispose();
+    localFilesNavigation.dispose();
     transferTab.dispose();
     guestDownloadNotice.dispose();
     mobileDataDownloads.dispose();

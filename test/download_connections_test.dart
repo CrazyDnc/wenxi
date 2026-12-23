@@ -66,7 +66,7 @@ void main() {
           await root.delete(recursive: true);
         });
       });
-      await tester.pumpWidget(AsterLinkApp(services, initialTab: 4));
+      await tester.pumpWidget(AsterLinkApp(services, initialTab: 5));
       await tester.pumpAndSettle();
       Future<void> tap(Finder target) async {
         await tester.runAsync(() => tester.tap(target));

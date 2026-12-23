@@ -124,7 +124,7 @@ void main() {
         key: const Key('settings-controls-capture'),
         child: AsterLinkApp(
           services,
-          initialTab: tab == 0 ? 0 : tab + 1,
+          initialTab: tab == 0 ? 0 : (tab == 3 ? 5 : tab + 1),
           fontFamily: systemFont ? 'SettingsFixture' : null,
         ),
       ),
@@ -253,7 +253,7 @@ void main() {
       await showMine(tester, '高级下载设置');
       expect(find.textContaining('重试 5 次'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('navigation-0')));
-      await tap(tester, find.byKey(const ValueKey('navigation-4')));
+      await tap(tester, find.byKey(const ValueKey('navigation-5')));
       await showMine(tester, '失败重试次数');
       expect(find.text('失败重试次数').hitTestable(), findsOneWidget);
       expect(services.store.data.obj('settings').integer('retries'), 5);
@@ -487,7 +487,7 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, '取消'));
       await tester.pumpAndSettle();
       expect(services.settings.concurrent, 7);
-      await tap(tester, find.byKey(const ValueKey('navigation-4')));
+      await tap(tester, find.byKey(const ValueKey('navigation-5')));
       await tester.scrollUntilVisible(
         find.text('同时下载任务数'),
         250,

@@ -280,3 +280,41 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `installations.db` 新增 `文析助手 2.4.5`（`com.asterlink.app.EPEU3XJ352`，updates 后
   `last_error` 为空、`failures_count=0`，与上一次成功安装结构一致）。手机端是否已显示新图标/
   首次启动是否需信任证书待用户确认。
+
+## 11. 本地文件页（底部「文件」tab）实现记录
+
+2026-12-23 实现「文件 tab + 根目录 Downloads 浏览 + 解压完成后跳转」：
+
+- 底部导航在「传输」与「我的」之间加入「文件」（索引 4，「我的」变为 5）；
+  新图标 `assets/navigation/files.svg`。`numeric shortcut` 扩到 Ctrl+1…6，`titles`、
+  诊断 tab 名、`visibleIndices`、AppBar 条件与 `Mine` 的硬编码索引一并更新；`selected != 4`
+  时不再显示空菜单，AppBar 的“打赏作者”仍属于 Mine（索引 5）。
+- `FileAccess.localFilesRoot`（新增 getter）：iOS 为 `Documents/Downloads`，macOS 为
+  `~/Downloads/AsterLink`；`FakeFiles` 指向临时目录。**只浏览这个应用根目录**（或由
+  “查看文件”传入的目录），不是任意磁盘或 Files 提供商浏览器。
+- `lib/ui/local_files_page.dart`：面包屑+返回上一级+刷新/下拉刷新；隐藏以 `.` 开头的
+  条目（包括 `.asterlink-archive-*` 暂存目录）和符号链接；文件夹优先排序；逐项 `stat`
+  失败不影响列表。点文件夹进入子目录；点文件按类型打开：
+  - 文本/文档：`LocalDocumentPreviewPage`
+  - 图片：`_LocalImagePage`（`Image.file` + `InteractiveViewer`）
+  - 视频/音频：新增 `localFilePlayback()`（`PlaybackSource.local`，不依赖
+    `DownloadTask`），用 `PlayerPage` 播放并在关闭后 `finishPlaybackInBackground`
+  - 其他：`CompletedFileActions.openWith`；行菜单提供分享/用其他应用打开
+- 解压成功弹窗新增 FilledButton「查看文件」→ `Navigator.pop(context, result.directory)`
+  → `DownloadsPage` 调 `services.requestLocalFiles(path)`（新增
+  `AppServices.localFilesNavigation` + `localFilesTarget`）→ `MainShell` 切到 tab 4；
+  `LocalFilesPage` 消费 target 后打开该目录。target 不在默认根内时以其父目录为临时 root，
+  并显示「回到下载目录」。`LocalFilesPage` 由 `_retainedTab(4)` 保留状态，
+  `active` 由 false 变 true 时重新扫描。
+- 测试：新增 `test/local_files_page_test.dart`（4 个：导航顺序与 visibleIndices、
+  根目录浏览/隐藏目录/进入子目录、target 跳转（含根外）、底部 tab 切换）。
+  与原有 archive 测试合计 30 个通过；另更新 `widget_test.dart`/`settings_controls_widget_test.dart`
+  的语义 tab 映射（`tab==3` → 索引 5），`widget_test` 的“所有底部页面延伸到导航条下方”
+  增加文件页并等待其异步加载；`background_page_test` 的 6 tab 循环、`resource_search_widget_test`
+  的滑动索引与 16 张受底部导航影响的 golden 已更新。
+- 已知既有失败（非本次引入）：`settings_controls_widget_test.dart` 的
+  `mine-phone-dark-large collapsed and expanded layouts remain usable` 在改动前的 1901b69
+  上同样报 `Trailing widget consumes the entire tile width`（用临时 worktree 复现）。
+- 未更新：`widget_test.dart` 的 Windows 字体参考图（只有存在
+  `C:/Windows/Fonts/msyh.ttc` 的 Windows 环境才比较那个 golden，Linux 上只跑布局断言）；
+  这部分参考图需在 Windows 上重新生成。尚未重跑完整 `tool/verify.py full`。

@@ -64,6 +64,7 @@ void main() {
         finished = find.text('已解压 2 个文件').evaluate().isNotEmpty;
       }
       expect(finished, isTrue);
+      expect(find.text('查看文件'), findsOneWidget);
       expect(
         await tester.runAsync(
           () => File(p.join(temp.path, 'photos', 'a.txt')).readAsString(),

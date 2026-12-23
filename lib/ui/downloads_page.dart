@@ -1400,7 +1400,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     if (!await _checkOpen(task) || !mounted) return;
     final path = task.savedPath;
     if (path == null) return;
-    await showDialog<void>(
+    final view = await showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (_) => ArchiveExtractDialog(
@@ -1414,6 +1414,8 @@ class _DownloadsPageState extends State<DownloadsPage>
             : null,
       ),
     );
+    if (!mounted || view == null) return;
+    widget.services.requestLocalFiles(view);
   }
 
   Future<void> _externalFileAction(

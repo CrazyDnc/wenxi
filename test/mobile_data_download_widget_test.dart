@@ -63,7 +63,7 @@ void main() {
     active.add(services);
     await tester.pumpWidget(
       shell
-          ? AsterLinkApp(services, initialTab: 4)
+          ? AsterLinkApp(services, initialTab: 5)
           : MaterialApp(
               theme: appTheme(Brightness.light),
               home: Scaffold(

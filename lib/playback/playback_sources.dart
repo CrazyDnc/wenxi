@@ -289,3 +289,39 @@ Future<DownloadSpec> downloadedSource(
   );
   return DownloadSpec(url: task.savedPath!, fileName: task.spec.fileName);
 }
+
+/// Plays a local file that is not tied to a download task (for example a file
+/// extracted by the local archive feature). Mirrors [downloadedPlayback]'s
+/// backend and history setup, but builds its source from the path directly.
+PlaybackController localFilePlayback(
+  AppServices services,
+  String path,
+  String name, {
+  int size = 0,
+}) {
+  final video = fileKind(name) == FileKind.video;
+  final entry = PlaybackEntry(
+    id: 'local:$path',
+    key: playbackKey(['local-file', path]),
+    name: name,
+    video: video,
+    source: PlaybackSource.local(path: path, size: size),
+  );
+  return PlaybackController(
+    entries: [entry],
+    initialIndex: 0,
+    history: PlaybackStore(services.store),
+    prepare: (entry, _) async {
+      final file = File(path);
+      if (!await file.exists()) throw const AppException('文件不存在或已被移动');
+      return DownloadSpec(url: path, fileName: name);
+    },
+    retain: (_) {},
+    release: (_) async {},
+    initializePlayback: PlaybackRuntime.shared.ensureInitialized,
+    backendFactory: (entry, hardware) => createPlaybackBackend(
+      video: entry.video,
+      hardwareAcceleration: hardware,
+    ),
+  );
+}

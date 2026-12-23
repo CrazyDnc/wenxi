@@ -226,9 +226,13 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
                 onPressed: () => _reveal(_result!.directory),
                 child: const Text('打开所在文件夹'),
               ),
-            FilledButton(
+            TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('完成'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, _result!.directory),
+              child: const Text('查看文件'),
             ),
           ],
         },

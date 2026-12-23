@@ -30,6 +30,7 @@ export 'ui/app_theme.dart' show appTheme;
 import 'ui/startup_loading_page.dart';
 import 'ui/transfers_page.dart';
 import 'ui/mine_page.dart';
+import 'ui/local_files_page.dart';
 import 'ui/parse_page.dart';
 import 'ui/browser_page.dart';
 import 'ui/resource_home_page.dart';
@@ -322,7 +323,7 @@ class _MainShellState extends State<MainShell>
   late bool _hideResourceNavigation =
       widget.services.settings.hideResourceNavigation;
   double _pageSwipeDistance = 0;
-  static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '我的'];
+  static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '本地文件', '我的'];
 
   Widget _retainedTab(int index, Widget Function() builder) {
     if (index == selected) _visitedTabs.add(index);
@@ -350,7 +351,14 @@ class _MainShellState extends State<MainShell>
     DiagnosticLog.event(
       'ui.tab',
       fields: {
-        'tab': ['parse', 'resources', 'cloud', 'downloads', 'mine'][index],
+        'tab': [
+          'parse',
+          'resources',
+          'cloud',
+          'downloads',
+          'files',
+          'mine',
+        ][index],
       },
     );
     setState(() => selected = index);
@@ -387,6 +395,7 @@ class _MainShellState extends State<MainShell>
     widget.services.downloadNavigation.addListener(_showDownloads);
     widget.services.browserReturnNavigation.addListener(_returnToBrowser);
     widget.services.resourceNavigation.addListener(_showResources);
+    widget.services.localFilesNavigation.addListener(_showLocalFiles);
     widget.services.lanNavigation.addListener(_showLan);
     widget.services.transferTab.addListener(_transferTabChanged);
     widget.services.externalOpens.addListener(_externalAvailable);
@@ -618,6 +627,13 @@ class _MainShellState extends State<MainShell>
     DiagnosticLog.event('ui.tab', fields: {'tab': 'resources'});
   }
 
+  void _showLocalFiles() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() => selected = 4);
+    DiagnosticLog.event('ui.tab', fields: {'tab': 'files'});
+  }
+
   void _showLan() => unawaited(_openLan());
 
   Future<void> _openLan() async {
@@ -794,6 +810,7 @@ class _MainShellState extends State<MainShell>
     widget.services.downloadNavigation.removeListener(_showDownloads);
     widget.services.browserReturnNavigation.removeListener(_returnToBrowser);
     widget.services.resourceNavigation.removeListener(_showResources);
+    widget.services.localFilesNavigation.removeListener(_showLocalFiles);
     widget.services.lanNavigation.removeListener(_showLan);
     widget.services.transferTab.removeListener(_transferTabChanged);
     widget.services.externalOpens.removeListener(_externalAvailable);
@@ -1076,6 +1093,7 @@ class _MainShellState extends State<MainShell>
             LogicalKeyboardKey.digit3,
             LogicalKeyboardKey.digit4,
             LogicalKeyboardKey.digit5,
+            LogicalKeyboardKey.digit6,
           ][i],
           control: true,
         ): () =>
@@ -1102,7 +1120,7 @@ class _MainShellState extends State<MainShell>
                     }.contains(Theme.of(context).platform) &&
                     MediaQuery.sizeOf(context).shortestSide >= 600;
                 final desktopHeader =
-                    (selected == 0 || selected == 4) &&
+                    (selected == 0 || selected == 5) &&
                     Theme.of(context).platform == TargetPlatform.windows;
                 final content = Scaffold(
                   extendBody: !rail,
@@ -1144,14 +1162,14 @@ class _MainShellState extends State<MainShell>
                             ),
                           ),
                         ),
-                      if (selected != 1)
+                      if (selected != 1 && selected != 4)
                         Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: selected == 0
                               ? AnnouncementButton(
                                   widget.services.announcements,
                                 )
-                              : selected == 4
+                              : selected == 5
                               ? IconButton(
                                   key: const Key('mine-donate'),
                                   tooltip: '打赏作者',
@@ -1267,6 +1285,13 @@ class _MainShellState extends State<MainShell>
                                     ),
                                     _retainedTab(
                                       4,
+                                      () => LocalFilesPage(
+                                        widget.services,
+                                        active: selected == 4,
+                                      ),
+                                    ),
+                                    _retainedTab(
+                                      5,
                                       () => MinePage(widget.services),
                                     ),
                                   ],

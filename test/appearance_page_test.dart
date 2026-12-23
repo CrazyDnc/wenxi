@@ -85,7 +85,7 @@ void main() {
         key: const Key('appearance-capture'),
         child: AsterLinkApp(
           services,
-          initialTab: 4,
+          initialTab: 5,
           fontFamily: systemFont ? 'AppearanceFixture' : null,
         ),
       ),
@@ -289,7 +289,7 @@ void main() {
     expect(find.byKey(const Key('parse-resources')), findsOneWidget);
     expect(find.text('更新来源'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('navigation-4')));
+    await tester.tap(find.byKey(const ValueKey('navigation-5')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('主题与外观'));
     await tester.pumpAndSettle();

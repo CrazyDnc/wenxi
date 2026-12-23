@@ -117,6 +117,22 @@ class _SearchShareConnector extends CloudConnector {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> _settleTab(WidgetTester tester, int index) async {
+  await tester.pump();
+  if (index == 4) {
+    // The Files page lists the directory asynchronously; its spinner must be
+    // allowed to finish before pumpAndSettle can complete.
+    for (var i = 0; i < 60; i++) {
+      if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   var loadedChineseFont = false;
@@ -1296,7 +1312,7 @@ void main() {
     await render(tester, root: true);
     expect(find.byTooltip('更多操作'), findsNothing);
     expect(find.byKey(const Key('resource-priority-settings')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('navigation-4')));
+    await tester.tap(find.byKey(const ValueKey('navigation-5')));
     await tester.pumpAndSettle();
     expect(find.byTooltip('更多操作'), findsNothing);
     expect(find.byTooltip('打赏作者'), findsOneWidget);
@@ -1320,7 +1336,7 @@ void main() {
           find.byKey(const Key('main-page-swipe-area')),
           Offset(dx, 0),
         );
-        await tester.pumpAndSettle();
+        await _settleTab(tester, expected);
         expect(
           tester
               .widget<AppNavigation>(find.byType(AppNavigation))
@@ -1330,10 +1346,10 @@ void main() {
         expect(tester.takeException(), isNull);
       }
 
-      for (final index in [2, 3, 4, 4]) {
+      for (final index in [2, 3, 4, 5, 5]) {
         await swipe(-220, index);
       }
-      for (final index in [3, 2, 1, 0, 0]) {
+      for (final index in [4, 3, 2, 1, 0, 0]) {
         await swipe(220, index);
       }
       await tester.tap(find.byKey(const ValueKey('navigation-1')));
@@ -1442,6 +1458,8 @@ void main() {
       (-220.0, 2),
       (-220.0, 3),
       (-220.0, 4),
+      (-220.0, 5),
+      (220.0, 4),
       (220.0, 3),
       (220.0, 2),
       (220.0, 0),
@@ -1450,7 +1468,7 @@ void main() {
         find.byKey(const Key('main-page-swipe-area')),
         Offset(dx, 0),
       );
-      await tester.pumpAndSettle();
+      await _settleTab(tester, page);
       expect(
         tester.widget<AppNavigation>(find.byType(AppNavigation)).selectedIndex,
         page,

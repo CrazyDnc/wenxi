@@ -30,6 +30,7 @@ class AppNavigation extends StatelessWidget {
     ('资源', 'assets/navigation/search.svg'),
     ('网盘', 'assets/navigation/cloud.svg'),
     ('传输', 'assets/navigation/downloads.svg'),
+    ('文件', 'assets/navigation/files.svg'),
     ('我的', 'assets/navigation/settings.svg'),
   ];
 
@@ -40,6 +41,7 @@ class AppNavigation extends StatelessWidget {
     2,
     3,
     4,
+    5,
   ];
 
   @override

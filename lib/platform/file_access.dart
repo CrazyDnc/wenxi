@@ -37,6 +37,10 @@ String safeRelativePath(String raw) => raw
 
 abstract class FileAccess {
   bool get directDownloads => false;
+
+  /// Root shown by the in-app local files page. Usually the default download
+  /// directory; null means this platform has no app-managed files root.
+  String? get localFilesRoot => null;
   Future<Json?> inspectDownloadTarget(String id) async => null;
   Future<DirectDownloadTarget> openDownloadTarget({
     required String id,
@@ -146,6 +150,8 @@ class PlatformFileAccess implements FileAccess {
   final Directory defaultDirectory;
   @override
   bool get directDownloads => _android;
+  @override
+  String? get localFilesRoot => defaultDirectory.path;
   Future<T?> _targetCall<T>(String method, Json arguments) async {
     try {
       return await nativeChannel.invokeMethod<T>(method, arguments);

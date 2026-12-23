@@ -133,7 +133,7 @@ void main() {
         key: const Key('background-capture'),
         child: AsterLinkApp(
           services,
-          initialTab: 4,
+          initialTab: 5,
           fontFamily: systemFont ? 'BackgroundFixture' : null,
         ),
       ),
@@ -342,7 +342,7 @@ void main() {
         final layer = tester.renderObject(
           find.byKey(const Key('app-background-layer')),
         );
-        for (var i = 0; i < 5; i++) {
+        for (var i = 0; i < 6; i++) {
           await tap(tester, 'navigation-$i');
           expect(
             tester.renderObject(find.byKey(const Key('app-background-layer'))),
@@ -366,7 +366,7 @@ void main() {
           );
           await screenshot(
             tester,
-            '${scenario.$1}-${['parse', 'resources', 'cloud', 'transfers', 'mine'][i]}',
+            '${scenario.$1}-${['parse', 'resources', 'cloud', 'transfers', 'files', 'mine'][i]}',
           );
           expect(tester.takeException(), isNull);
         }
