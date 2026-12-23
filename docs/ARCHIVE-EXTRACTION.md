@@ -333,3 +333,15 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `runs-on: macos-15-intel`，并去掉仅允许 arm64 主机的 `uname -m` 断言（Go 仍交叉编译
   arm64 iOS，Flutter 设备包仍为 arm64；Intel 主机不影响产物架构）。提交并触发
   `workflow_dispatch`，其它步骤不变。
+
+### 2026-12-23 晚：文件 tab 构建完成（Intel 池）与安装
+
+- Intel 池的 run 51363956147 成功跑完步骤 7–9（device build / package / 上传产物），
+  步骤 11 的模拟器冒烟仍失败（工作流结论 failure，与 4f3f6d3 那次相同性质），但 artifact
+  `ios-arm64-unsigned-test`（id 17677056980，40,113,667 字节）已生成。随后用 10 段
+  并行 Range 下载并解压：`asterlink-2.4.5+245-ios-arm64-unsigned.ipa`，SHA-256
+  `d9491f1ece978b3ad8a442bb817bff300a5306995410d6fc9f4fa8350b093a5f` 与
+  `SHA256SUMS.txt` 一致；二进制中可检索到 `local-files-page`，确认含「文件」tab。
+- 已再次 `open -a Sideloadly <新 ipa>`：Sideloadly 的 installations 记录 id 15
+  更新于 23:33:58，`last_error` 空、`failures_count=0`（与上次成功安装的记录结构相同），
+  stored_files id 13 是此新 IPA。手机端是否显示「文件」tab 需用户确认。
