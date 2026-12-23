@@ -419,3 +419,14 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   and restores it on exit”（含滑动不切 tab、X 退出后导航恢复），该文件 5 个测试通过；
   `test/local_files_operations_widget_test.dart` 4 个仍通过；相关文件 `flutter analyze --no-pub`
   无问题。未重新生成 IPA。
+
+### 2026-12-24 02:18：选择态底部栏版本 iOS CI
+
+- `ba125828` 的 iOS run 51399769795 在 `macos-15-intel` 上从 in_progress 正常执行到结束；
+  步骤 7–9 成功，结论失败仍在步骤 11 模拟器冒烟。artifact `ios-arm64-unsigned-test`
+  （id 17691108397，40,144,687 字节）已下载解压。
+- IPA SHA-256 `1963f7a0fd59b0d6910ce2778e6a4dcf8ec57d9b978572749fe06bf4d57b1b37` 与
+  `SHA256SUMS.txt` 一致；`App.framework/App` 中可见 `_localFilesSelectionChanged` 和
+  `local-files-delete-selected`，确认包含选择态隐藏底部导航的改动。
+- 已 `open -a Sideloadly <新 ipa>`：installations 记录 id 17 于 02:18:20 更新完成，
+  `last_error` 为空、`failures_count=0`；stored_files id 15 为该 IPA。手机端效果待确认。
