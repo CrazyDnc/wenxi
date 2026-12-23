@@ -318,3 +318,13 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 未更新：`widget_test.dart` 的 Windows 字体参考图（只有存在
   `C:/Windows/Fonts/msyh.ttc` 的 Windows 环境才比较那个 golden，Linux 上只跑布局断言）；
   这部分参考图需在 Windows 上重新生成。尚未重跑完整 `tool/verify.py full`。
+
+### 2026-12-23 晚：文件 tab 构建的队列取消与 runner 切换
+
+- 文件 tab 提交 `5a7f168` 后重新 `workflow_dispatch`：run 51306633973 和 51354438329
+  都在 `queued` 状态约 15 分钟后变成 `completed/failure`，job 为 `cancelled` 且
+  **没有任何 step 开始**（输出全程 `steps=0`、`runner_name=None`，无日志可取）。
+  这是 GitHub 托管 macOS arm64 队列拿不到机器导致的已知 15 分钟取消；不是代码或构建失败。
+- 为保证可以拿到新 IPA，顶层 `runs-on` 从 `macos-15` 改为 `macos-26`（GitHub 公开文档列出
+  的 arm64 标签，macos-latest 当前也是 macos-26 arm64 池）；workflow 其他步骤未改。
+  若 macos-26 仍被取消，只能等 GitHub 容量，不应把取消当作构建失败。
