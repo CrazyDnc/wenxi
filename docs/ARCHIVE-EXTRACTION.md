@@ -481,3 +481,14 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 已安装到 `/Applications/文析助手.app`（旧 2.6.0 备份在
   `.local/macos-backups/文析助手-2.6.0-before-merge.app`）；`open -na` 后进程 8082 正常运行，
   Info.plist 仍为 2.6.0+260。手机/电脑 UI 的实际点击体验待用户确认。
+
+### 2026-12-24 14:04：合并版 2.6.0+260 iOS 构建与 Sideloadly 安装
+
+- `main` @ `dc8ba18` 的 iOS run 51517446280 在 `macos-15-intel` 上跑完；步骤 1–10 成功，步骤 11
+  模拟器冒烟依旧失败（与之前历次相同）。`ios-arm64-unsigned-test`（id 17740861698，
+  40,352,323 字节）已下载并解压出 `asterlink-2.6.0+260-ios-arm64-unsigned.ipa`，SHA-256
+  `17c59f283352e1345eb7651ee94c23b16c6891ae940297815a2d5042f8a437fa` 与清单一致。
+- `App.framework/App` 中同时检索到 `local-files-add`、`localFilesSelection`、`TAR.GZ`、
+  `WebDAV`，以及 SMB 相关字符串，确认 iOS 包也是文件页/解压/选择态底栏与 2.6.0 功能的合并版。
+- Sideloadly 安装记录 id 18（2.6.0）于 14:00:14 创建；等待设备解锁后，于 **14:04:25**
+  更新完成，`last_error` 为空、`failures_count=0`。手机端实际界面待确认。
