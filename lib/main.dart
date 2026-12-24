@@ -409,6 +409,9 @@ class _MainShellState extends State<MainShell>
       if (!mounted) return;
       DiagnosticLog.event('app.main_frame');
       final state = WidgetsBinding.instance.lifecycleState;
+      widget.services.appActivity.setForeground(
+        state == null || state == AppLifecycleState.resumed,
+      );
       widget.services.clipboard.setForeground(
         state == null || state == AppLifecycleState.resumed,
       );
@@ -441,6 +444,9 @@ class _MainShellState extends State<MainShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.services.appActivity.setForeground(
+      state == AppLifecycleState.resumed,
+    );
     widget.services.clipboard.setForeground(state == AppLifecycleState.resumed);
     widget.services.control.setForeground(state == AppLifecycleState.resumed);
     widget.services.announcements.setForeground(
@@ -552,6 +558,7 @@ class _MainShellState extends State<MainShell>
 
   @override
   void onWindowFocus() {
+    widget.services.appActivity.setForeground(true);
     widget.services.clipboard.setForeground(true);
     widget.services.control.setForeground(true);
     widget.services.announcements.setForeground(true);
@@ -560,6 +567,7 @@ class _MainShellState extends State<MainShell>
 
   @override
   void onWindowBlur() {
+    widget.services.appActivity.setForeground(false);
     widget.services.clipboard.setForeground(false);
     widget.services.control.setForeground(false);
     widget.services.announcements.setForeground(false);

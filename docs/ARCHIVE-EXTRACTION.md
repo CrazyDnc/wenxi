@@ -430,3 +430,26 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `local-files-delete-selected`，确认包含选择态隐藏底部导航的改动。
 - 已 `open -a Sideloadly <新 ipa>`：installations 记录 id 17 于 02:18:20 更新完成，
   `last_error` 为空、`failures_count=0`；stored_files id 15 为该 IPA。手机端效果待确认。
+
+### 2026-12-24：合并 2.6.0 发布线（得到 2.6.0+260）
+
+- 用户确认先合线再出包。merge base 为 `846c5e2`，两边分别是当前 main（`f4c9277`，
+  2.4.5+245 + 文件页/解压/增删改/选择态底栏）与 2.6.0 发布线（`a2d9f03`，
+  2.6.0+260，含网络存储、文件夹下载记录、夸克快传、UC 可播放版本等）。执行
+  `git merge --no-ff a2d9f03`，版本采用 2.6.0 的 `pubspec.yaml`。
+- 冲突只有 8 个 `test/goldens/resource-center-*.png` 二进制 golden（两边都改过），
+  先保留 main 版本，随后按合并后的界面重新生成。
+- 合并后 2.6.0 新增的 `NavigationIcon` 自绘图标表只有 5 个 outline，不认识我们的
+  `assets/navigation/files.svg`，导致 `local_files_page_test` 和
+  `navigation_icon_test` 在 paint 时断言失败。已在 `lib/ui/navigation_icon.dart` 补上
+  files.svg 的两条 Path（文件夹 + 横线），把注释改为 six，并把
+  `test/navigation_icon_test.dart` 的图标数从 5 改成 6；这两个测试重跑通过。
+- 用合并后的界面重新生成 8 个资源中心 golden（`resource-center-*.png`），
+  `resource_search_widget_test` 102 个测试通过；`widget_test` 65 个测试通过。
+- 验证：合并后 `flutter analyze --no-pub` 通过；本地 20 个文件的功能/2.6.0 新功能测试批
+  在修 icon 前 4 个失败全部是同一个 NavigationIcon 问题，修后相关两个文件重跑通过。
+  macOS workflow 的 32 个测试文件列表在 Linux 容器跑出 470 通过、14 跳过、1 失败
+  （`upload_folder_test` 的取消用例超时；单跑有 2 个上传并发/超时失败）。未改动的 2.6.0
+  基线在 Linux 容器同样超时（1 个），上游 2.6.0 分支的 macOS workflow run 47484285362
+  是 success；因此这些失败判断为 Linux 容器时序问题，但仍需 macOS CI 实跑确认，不能当作
+  已通过。未提交这 2 个失败测试的修改。
