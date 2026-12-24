@@ -523,3 +523,20 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `LOGIN_CAPTCHA_REQUIRED`（`captcha_type=altcha`），旧 `/p8/...` 返回 HTTP 404；
   new altcha 页面 URL 和 `/public/captcha/altcha?act=login` 均返回 200。尚未替你完成一次
   真实账号登录（需要用户在 App 的 altcha 安全验证里操作）；需重新出包后由手机/电脑实机确认。
+
+### 2026-12-24：城通登录修复的 iOS / macOS 重构建
+
+- 修复提交 `73a34b8` 的双端构建：
+  - macOS x64：run 51526856347 **success**，artifact `macos-x64-test`（id 17745063339，
+    99,661,660 字节）。DMG SHA-256 `a7adabc9157163b56a45619ce4d603c3e46b8af324cd45f77de7736d62afc4d7`，
+    ZIP SHA-256 `d56e930816017bf5c475d14027de86ec284ba8fdd4a20c197148d4a7cb7d29f6`；
+    `hdiutil verify` / `unzip -t` 通过。已备份旧 App 到
+    `.local/macos-backups/文析助手-2.6.0-pre-ctfile-fix.app`，换成新 2.6.0+260 并重新启动
+    （PID 19777）。App.framework 中能检索到新的 public 登录接口和 www 登录页字符串。
+  - iOS arm64：run 51526860716 仍是步骤 11 模拟器冒烟 failure（与历次相同），device build
+    artifact `ios-arm64-unsigned-test`（id 17744182546，40,351,428 字节）已产出；
+    IPA `asterlink-2.6.0+260-ios-arm64-unsigned.ipa` SHA-256
+    `7ff7d4b329befbdfa85642050deee125510c80111851f58ef8fc72515393f1fe` 与清单一致，
+    二进制包含 3 处新的登录地址字符串。Sideloadly installations id 19 于 15:11:03 完成，
+    `last_error` 为空、`failures_count=0`。
+- 应用内真实登录尚未验证（需要用户在新版里完成 altcha 安全验证）。
