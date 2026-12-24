@@ -540,3 +540,31 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
     二进制包含 3 处新的登录地址字符串。Sideloadly installations id 19 于 15:11:03 完成，
     `last_error` 为空、`failures_count=0`。
 - 应用内真实登录尚未验证（需要用户在新版里完成 altcha 安全验证）。
+
+### 2026-12-24：Android / Windows 测试构建（同一 main 代码）
+
+- 为验证 iOS/macOS 的同一套改动，先把 Windows CI 的前置阻塞修掉：`.github/actions/setup`
+  在 Windows 上缺 `unzip` 导致 subosito/flutter-action 安装失败（CI checks 在 setup 就退出），
+  已在 action 中按需 `choco install unzip`。主 `CI` 仍因 49 个 Windows 专属校验失败
+  （48 个 golden 截图差异，见下一项；1 个 clipboard 测试 pumpAndSettle 超时）阻塞，
+  因此新增独立工作流 `.github/workflows/android.yml` 与 `.github/workflows/windows.yml`，
+  不依赖这些红灯 checks，只做对应平台的构建、校验与上传。
+- **Android**：run 51540495972（main `1bde60c9`）success；artifact
+  `android-arm64-community-apk`（id 17749773184，39,967,298 字节）→
+  `build/app/outputs/flutter-apk/app-release.apk` 40,607,419 字节，SHA-256
+  `188c7f1f4e6a0828f5865064d7a48d29ae0a9e050854824cdcf02105cd933643`。检查报告
+  `passed=true`，package `com.asterlink.app.community`，2.6.0/260，minSdk 24，
+  targetSdk 36，仅 `arm64-v8a`，未签名。连接着的 **MI 4LTE**（Android 6 / API 23，
+  armeabi-v7a）实测 `adb install` 报 `INSTALL_FAILED_NO_MATCHING_ABIS`，无法安装；
+  需要 API 24+ 的 arm64 设备。
+- **Windows**：run 51541699037（main `8b756c2`）success；artifact
+  `windows-x64-community-test`（id 17750930638，64,956,981 字节）→
+  `windows-x64-community-test.zip`，SHA-256
+  `d9653512e6b651032c2746a04c7ea88e7a0a6651df2da2f74fd6c7731d876de2`；`unzip -t` 通过。
+  运行目录 `asterlink.exe` / `asterlink_gopeed.exe` 为 PE32+ x86-64，`data/app.so` 为
+  ELF 64-bit x86-64；`data/app.so` 中能检索到新的城通 public 登录接口、`local-files-add`、
+  `localFilesSelection`、`TAR.GZ`（4 处命中）。这是未签名的便携测试运行目录，不是安装器；
+  本机没有 Windows，尚未实际启动验证。
+- 主 CI 的 49 个失败需单独处理 Windows 截图 golden（`widget_test` 21、`resource_search_widget_test`
+  16、`download_selection_test` 7、`uploads_page_test` 4）以及 clipboard 测试超时；本次 Android/
+  Windows 构建不依赖它们。
