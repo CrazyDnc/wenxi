@@ -568,3 +568,9 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 主 CI 的 49 个失败需单独处理 Windows 截图 golden（`widget_test` 21、`resource_search_widget_test`
   16、`download_selection_test` 7、`uploads_page_test` 4）以及 clipboard 测试超时；本次 Android/
   Windows 构建不依赖它们。
+
+### 2026-12-24：整理文件 tab 功能说明
+
+- 新增 `docs/LOCAL-FILES-TAB.md`：按“入口与范围、页面布局、浏览/预览、文件管理、多选与批量删除、
+  归档解压、安全边界、代码与测试、验收边界”整理当前「文件」tab 的功能与限制；不重复改动记录。
+  已在 `docs/README.md` 的文档索引中加链接。

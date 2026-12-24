@@ -19,6 +19,7 @@
 - [下载与删除性能](DOWNLOAD-PERFORMANCE.md)
 - [下载后的本地文档预览](DOCUMENT-PREVIEW.md)
 - [本地加解压（iOS / macOS 先行）方案](ARCHIVE-EXTRACTION.md)
+- [「文件」tab（本地文件页）功能说明](LOCAL-FILES-TAB.md)
 - [文件夹上传](FOLDER-UPLOAD.md)
 - [WebDAV、FTP 与 SMB 网络存储](NETWORK-STORAGE.md)
 - [跨盘传输](CROSS-DRIVE-TRANSFER.md)
