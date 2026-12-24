@@ -464,3 +464,20 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 已把该断言改为 `unorderedEquals`，并按文件名分别校验两个文件的内容；容器里
   `flutter test --no-pub test/cloud_drop_upload_test.dart` 16 个测试通过。其余 156 个 macOS
   step 9 测试已通过。下一步推此测试修复并重跑 macOS x64 构建。
+
+### 2026-12-24 13:10：合并版 macOS x64 构建成功并安装
+
+- 修复上传测试顺序假设（`7fcac49`）后，macOS run **51510131282** 在 `macos-15-intel`
+  上 `completed success`，全部步骤通过。artifact `macos-x64-test`（id 17738708554，
+  99,617,341 字节）下载解压，含：
+  - `asterlink-2.6.0+260-macos-x64-test.dmg`（53,239,292 字节），SHA-256
+    `9f730e2482394a4b97c45f9de3abd499efe200f78a0c36acf9157f5e8f5441bb`
+  - `asterlink-2.6.0+260-macos-x64-test.zip`（46,377,361 字节），SHA-256
+    `8dcfe6eaeb8bb6768fdfd3dc5401f55b46a4ddf45bd0d59141fa5af90206603f`
+  - 与 `SHA256SUMS.txt` 一致；`hdiutil verify` VALID，`unzip -t` 无错误。
+- 解压的应用可执行文件 `x86_64`，Info.plist 2.6.0 / 260，最低系统 11.0；App.framework 中
+  同时检索到 `local-files-add`、`_localFilesSelectionChanged`、`TAR.GZ`、`WebDAV`、`smb_connect`
+  字符串，确认合并版同时包含文件页/选择态底栏/解压和 2.6.0 网络存储等功能。
+- 已安装到 `/Applications/文析助手.app`（旧 2.6.0 备份在
+  `.local/macos-backups/文析助手-2.6.0-before-merge.app`）；`open -na` 后进程 8082 正常运行，
+  Info.plist 仍为 2.6.0+260。手机/电脑 UI 的实际点击体验待用户确认。
