@@ -229,8 +229,22 @@ void main() {
       expect(tasks, hasLength(2));
       expect(tasks.every((t) => t.status == UploadStatus.completed), isTrue);
       expect(tasks.map((t) => t.parent), everyElement('personal-root'));
-      expect(connector.uploaded.map((u) => u.$2), ['中文 文件.txt', 'photo.png']);
-      expect(connector.uploaded.first.$3, [1, 2, 3, 4]);
+      // The two dropped files upload concurrently; only their names and bytes
+      // are part of the contract, not which one reaches the provider first.
+      expect(
+        connector.uploaded.map((u) => u.$2),
+        unorderedEquals(['中文 文件.txt', 'photo.png']),
+      );
+      expect(connector.uploaded.singleWhere((u) => u.$2 == '中文 文件.txt').$3, [
+        1,
+        2,
+        3,
+        4,
+      ]);
+      expect(connector.uploaded.singleWhere((u) => u.$2 == 'photo.png').$3, [
+        8,
+        9,
+      ]);
       expect(find.byKey(const Key('cloud-upload-drop-overlay')), findsNothing);
       expect(find.text('中文 文件.txt'), findsOneWidget);
       expect(first.readAsBytesSync(), [1, 2, 3, 4]);

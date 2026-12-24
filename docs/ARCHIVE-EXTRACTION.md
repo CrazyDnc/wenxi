@@ -453,3 +453,14 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   基线在 Linux 容器同样超时（1 个），上游 2.6.0 分支的 macOS workflow run 47484285362
   是 success；因此这些失败判断为 Linux 容器时序问题，但仍需 macOS CI 实跑确认，不能当作
   已通过。未提交这 2 个失败测试的修改。
+
+### 2026-12-24 12:29：合并版首次 macOS CI 失败（测试顺序假设）
+
+- 合并提交 `250b967` 的 macOS x64 run 51506217606 的步骤 8（Inspect/package macOS app）
+  成功，但步骤 9 测试失败：156 passed / 1 failed / 3 skipped，因此后续 artifact 步骤没执行。
+- 唯一失败是 `test/cloud_drop_upload_test.dart`：拖入两个文件后预期上传顺序为
+  `['中文 文件.txt', 'photo.png']`，macOS runner 实际为反向顺序。两个文件并行上传，顺序
+  不是产品契约，失败属于测试的确定性假设。
+- 已把该断言改为 `unorderedEquals`，并按文件名分别校验两个文件的内容；容器里
+  `flutter test --no-pub test/cloud_drop_upload_test.dart` 16 个测试通过。其余 156 个 macOS
+  step 9 测试已通过。下一步推此测试修复并重跑 macOS x64 构建。
