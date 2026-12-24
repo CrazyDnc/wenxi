@@ -73,3 +73,14 @@ jobs:
       - name: Test account and playback compatibility with the ARM64 SDK
         if: matrix.target == 'windows-arm64'
         run: flutter test --no-pub --concurrency=4 test/account_cookie_test.dart test/account_identity_test.dart test/floating_playback_test.dart test/playback_features_test.dart test/download_playback_test.dart
+
+      - name: Upload Android APK for testing
+        if: matrix.target == 'android'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-arm64-community-apk
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            .local/ci-apk-inspection.json
+          if-no-files-found: error
+          retention-days: 7
