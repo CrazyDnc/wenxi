@@ -492,3 +492,34 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `WebDAV`，以及 SMB 相关字符串，确认 iOS 包也是文件页/解压/选择态底栏与 2.6.0 功能的合并版。
 - Sideloadly 安装记录 id 18（2.6.0）于 14:00:14 创建；等待设备解锁后，于 **14:04:25**
   更新完成，`last_error` 为空、`failures_count=0`。手机端实际界面待确认。
+
+### 2026-12-24：城通网盘登录 404 修复
+
+- 现象（用户 macOS 截图）：密码登录报“服务响应不是有效 JSON（HTTP 404）”；网页登录
+  WebView 黑屏，没有完成登录。
+- 根因：城通官网已改版，账号 API 从 `https://rest.ctfile.com/p8/...` 迁到
+  `https://api.ctfile.com/public/...`。旧密码入口现在直接 404（HTML），同时旧验证码
+  `source=p8` 和旧网页登录地址 `my.ctfile.com/login` 也不再匹配当前官网登录页。当前官网
+  登录 JS bundle 的接口表确认：`/public/login/login`、
+  `/public/captcha/type`、`/public/captcha/get`，验证码类型为 `altcha` 且
+  `always_required=true`。
+- 修改：
+  - `lib/data/providers/ctfile.dart`：登录地址改为
+    `https://api.ctfile.com/public/login/login?lang=zh-hans`；验证码类型预检改为
+    `/public/captcha/type`；本次登录的 `LoginCookieJar` 允许 `api.ctfile.com` /
+    `api2.ctfile.com`，以便接收新登录入口的 host-only Cookie（`ua_checkmutilogin` 等）。
+  - `lib/domain/ctfile_captcha.dart`：`restOrigin` 改为 `apiOrigin =
+    https://api.ctfile.com`；登录场景的验证码页 query 从 `source=p8` 改为
+    `source=public`、`api=https://api.ctfile.com`；图片验证码地址改为
+    `/public/captcha/get`。分享解析的 `source=urlweb` / `urlapi.ctfile.com` 保持不变。
+  - `lib/domain/auth.dart`：城通网页登录目标从 `my.ctfile.com/login` 改为
+    `www.ctfile.com/login`（当前官网 SPA）；Cookie 域名列表继续保留 my/www/rest/api 以清理
+    历史登录信息。
+- 测试更新并实跑：`ctfile_login_test`、`ctfile_share_verification_test`、
+  `ctfile_web_test`、`web_login_capture_test`、`web_login_diagnostics_page_test`、
+  `account_cookie_test` 共 **131 个测试通过**（容器内安装了 Node v22 以运行既有的
+  JS capture 测试）。`flutter analyze --no-pub` 无问题。
+- live 对照（2026-12-24）：新 `/public/login/login` 对测试邮箱返回 HTTP 200 与
+  `LOGIN_CAPTCHA_REQUIRED`（`captcha_type=altcha`），旧 `/p8/...` 返回 HTTP 404；
+  new altcha 页面 URL 和 `/public/captcha/altcha?act=login` 均返回 200。尚未替你完成一次
+  真实账号登录（需要用户在 App 的 altcha 安全验证里操作）；需重新出包后由手机/电脑实机确认。

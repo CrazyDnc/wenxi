@@ -823,7 +823,7 @@ class WebLoginTarget {
       'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
   static const targets = {
     CloudPlatform.ctfile:
-        WebLoginTarget(CloudPlatform.ctfile, 'https://my.ctfile.com/login', [
+        WebLoginTarget(CloudPlatform.ctfile, 'https://www.ctfile.com/login', [
           'https://my.ctfile.com',
           'https://www.ctfile.com',
           'https://rest.ctfile.com',

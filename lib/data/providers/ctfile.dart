@@ -88,9 +88,14 @@ class CtfileConnector extends CloudConnector {
   }) async {
     require(email.contains('@') && password.isNotEmpty, '请输入注册邮箱和密码');
     final uri = Uri.parse(
-      '${CtfileCaptchaChallenge.restOrigin}/p8/public/login/login?lang=zh-hans',
+      '${CtfileCaptchaChallenge.apiOrigin}/public/login/login?lang=zh-hans',
     );
-    final cookies = LoginCookieJar({'ctfile.com', 'rest.ctfile.com'});
+    final cookies = LoginCookieJar({
+      'ctfile.com',
+      'rest.ctfile.com',
+      'api.ctfile.com',
+      'api2.ctfile.com',
+    });
     final loginHeaders = http is BrowserUaJsonHttp
         ? (http as BrowserUaJsonHttp).effectiveHeaders({
             ...headers,
@@ -118,7 +123,7 @@ class CtfileConnector extends CloudConnector {
         Json config = {};
         try {
           final response = await http.get(
-            '${CtfileCaptchaChallenge.restOrigin}/p8/public/captcha/type?lang=zh-hans',
+            '${CtfileCaptchaChallenge.apiOrigin}/public/captcha/type?lang=zh-hans',
             loginHeaders,
           );
           cookies.absorb(uri, response);

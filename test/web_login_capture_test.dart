@@ -9,7 +9,7 @@ void main() {
     'Ctfile detects the website session and prefers account API cookies',
     () {
       final target = WebLoginTarget.targets[CloudPlatform.ctfile]!;
-      expect(target.url, 'https://my.ctfile.com/login');
+      expect(target.url, 'https://www.ctfile.com/login');
       expect(target.localStorageKey, isNull);
       final urls = target.cookieUrls(
         'https://my.ctfile.com/login?ticket=private',

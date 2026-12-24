@@ -536,7 +536,7 @@ void main() {
       final (view, web) = attach(440);
       expect(
         view.params.initialUrlRequest!.url!.toString(),
-        'https://my.ctfile.com/login',
+        'https://www.ctfile.com/login',
       );
       expect(platform.cookies.deleteAllCalls, 1);
       platform

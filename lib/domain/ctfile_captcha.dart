@@ -18,7 +18,7 @@ class CtfileCaptchaChallenge {
 
   static const types = {'image', 'altcha', 'cap', 'turnstile'};
   static const origin = 'https://h5.ctfile.com';
-  static const restOrigin = 'https://rest.ctfile.com';
+  static const apiOrigin = 'https://api.ctfile.com';
   final String type, state, message;
   final bool share;
   final Map<String, String> imageHeaders;
@@ -30,11 +30,13 @@ class CtfileCaptchaChallenge {
     require(!isImage, '请使用图片验证码');
     return Uri.parse('$origin/captcha/$type.html').replace(
       queryParameters: {
-        'source': share ? 'urlweb' : 'p8',
+        // The current public login API (api.ctfile.com/public/*) uses the
+        // public captcha source. Old share parsing still uses its own scene.
+        'source': share ? 'urlweb' : 'public',
         'action': share ? 'share_passcode' : 'login',
         'lang': 'zh-hans',
         'theme': 'light',
-        'api': share ? 'https://urlapi.ctfile.com' : restOrigin,
+        'api': share ? 'https://urlapi.ctfile.com' : apiOrigin,
       },
     );
   }
@@ -59,7 +61,7 @@ class CtfileCaptchaChallenge {
   Uri imageUrl(String id) {
     require(isImage && RegExp(r'^[a-f0-9]{32}$').hasMatch(id), '城通验证码标识无效');
     return Uri.parse(
-      '$restOrigin/p8/public/captcha/get',
+      '$apiOrigin/public/captcha/get',
     ).replace(queryParameters: {'act': 'login', 'id': id, 'lang': 'zh-hans'});
   }
 

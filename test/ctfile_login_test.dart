@@ -34,11 +34,15 @@ void main() {
       final http = FakeHttp((r) {
         if (r.uri.path.endsWith('/captcha/type')) {
           expect(r.method, 'GET');
+          expect(r.uri.host, 'api.ctfile.com');
+          expect(r.uri.path, '/public/captcha/type');
           expect(r.headers['Accept-Language'], 'zh-CN');
           return ok({'captcha_type': type, 'always_required': true});
         }
         if (r.uri.path.endsWith('/login/login')) {
           signIns++;
+          expect(r.uri.host, 'api.ctfile.com');
+          expect(r.uri.path, '/public/login/login');
           expect(prompts, 1);
           expect(r.uri.queryParameters['lang'], 'zh-hans');
           expect(r.json['email'], 'test@example.com');
@@ -54,7 +58,10 @@ void main() {
           });
         }
         if (r.uri.path.endsWith('/exchange-token')) {
-          expect(r.headers['Cookie'], 'ctfile_session=web-login');
+          expect(
+            r.headers['Cookie'],
+            'ctfile_session=web-login; ua_checkmutilogin=attempt-only',
+          );
           expect(r.json['rotate_token'], isFalse);
           return ok({
             'data': {'userid': 12, 'token': 'access', 'expires_in': 900},
@@ -89,7 +96,11 @@ void main() {
           expect(signIns, 0);
           expect(challenge.type, type);
           expect(challenge.url.host, 'h5.ctfile.com');
-          expect(challenge.url.queryParameters['source'], 'p8');
+          expect(challenge.url.queryParameters['source'], 'public');
+          expect(
+            challenge.url.queryParameters['api'],
+            'https://api.ctfile.com',
+          );
           expect(challenge.url.queryParameters['action'], 'login');
           return widgetProof(challenge, 'verified-widget-proof-0123456789');
         },
@@ -389,7 +400,7 @@ void main() {
             .replace(
               queryParameters: {
                 ...url.queryParameters,
-                'api': 'https://api.ctfile.com',
+                'api': 'https://api.ctfile.com.untrusted.test',
               },
             )
             .toString(),
