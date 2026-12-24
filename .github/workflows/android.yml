@@ -1,0 +1,60 @@
+name: Build Android test app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PUB_HOSTED_URL: https://pub.dev
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+      GOPROXY: https://proxy.golang.org,direct
+      GOTOOLCHAIN: go1.24.7
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          android: 'true'
+      - name: Install pinned Android SDK components
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          & $sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK installation failed.' }
+      - name: Build and inspect Android without signing secrets
+        run: |
+          ./tool/build-android.ps1 -BuildConfig config/build.community.json -Unsigned
+          python tool/verify_apk.py --apk build/app/outputs/flutter-apk/app-release.apk --sdk $env:ANDROID_HOME --unsigned --application-id com.asterlink.app.community --umeng-channel community --output .local/ci-apk-inspection.json
+          if ($LASTEXITCODE -ne 0) { throw 'APK inspection failed.' }
+      - name: Upload Android APK for testing
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-arm64-community-apk
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            .local/ci-apk-inspection.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test Android release code
+        env:
+          ORG_GRADLE_PROJECT_ASTERLINK_UNSIGNED: 'true'
+          ORG_GRADLE_PROJECT_ASTERLINK_APPLICATION_ID: com.asterlink.app.community
+          ORG_GRADLE_PROJECT_UMENG_CHANNEL: community
+        run: |
+          $env:GRADLE_USER_HOME = Join-Path $env:GITHUB_WORKSPACE '.local/gradle-home'
+          & ./android/gradlew.bat -p android :app:testReleaseUnitTest -Ptarget-platform=android-arm64 --no-daemon
+          if ($LASTEXITCODE -ne 0) { throw 'Android unit tests failed.' }
