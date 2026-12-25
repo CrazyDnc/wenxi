@@ -1,7 +1,8 @@
 # 本地加解压（iOS / macOS 先行）开发方案
 
 状态：方案草案（2026-12-23）。目标平台 iOS 13+、macOS 11+。首期只做**解压**；
-ZIP 打包（“加”）放在解压闭环之后，复用同一套任务与进度设施。dzip 只读，不生成。
+ZIP 打包（“加”）放在解压闭环之后，复用同一套任务与进度设施。后续已在 2026-12-25 补上
+文件 tab 的 ZIP/DZIP 压缩（见文末），dzip 目前只生成不加密的明文包。
 
 ## 1. 目标与首期边界
 
@@ -574,3 +575,20 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 新增 `docs/LOCAL-FILES-TAB.md`：按“入口与范围、页面布局、浏览/预览、文件管理、多选与批量删除、
   归档解压、安全边界、代码与测试、验收边界”整理当前「文件」tab 的功能与限制；不重复改动记录。
   已在 `docs/README.md` 的文档索引中加链接。
+
+### 2026-12-25：文件 tab 直接解压与 ZIP/DZIP 压缩
+
+- 文件 tab 的双击归档和行尾「解压」不再打开 `ArchiveExtractDialog`：检查归档头后直接运行，
+  有密码时只弹密码框；底部显示非阻塞进度与取消。成功刷新当前目录并提示，没有完成页、
+  「查看文件」或自动跳转。传输（下载）列表的「解压…」仍保留原弹窗。
+- 新增 `archive_preview.dart`，解压弹窗和文件页共用归档头摘要；新增 `archive_compressor.dart`，
+  在 worker isolate 写 ZIP/DZIP。记录签名按格式直接写（DZIP 使用 `UA`），不对结果做全局字节
+  替换；文件/文件夹都可压缩，空目录保留，符号链接跳过，超过 65535 条或 4GB 拒绝（不写 Zip64）。
+- 压缩先写同目录 `.asterlink-compress-*.part`，成功后改名；同名自动 ` (2)`；失败/取消清理临时文件。
+  格式弹窗提供 ZIP（默认）与 DZIP，本轮不生成加密包。ZIP/DZIP 的数据描述符也使用对应格式签名。
+- 验证（Linux 容器，Flutter 3.41.4 / Dart 3.11.1）：`archive_compressor_test.dart` 8 项、
+  `local_files_archive_actions_test.dart` 4 项；归档与文件相关测试文件合计 53 项通过；
+  `download_selection_test.dart` 的文件夹选择用例通过。`dart analyze` 无问题。
+  本机 macOS 12 无法运行 Dart 3.11 的 macOS 14 最低版本检查，所以测试在 Linux 容器执行；
+  Windows golden 字体截图、四端真机手工走查仍未完成。选择输入法、触屏双击和真实文件管理器的
+  交互需要在目标设备上另验。

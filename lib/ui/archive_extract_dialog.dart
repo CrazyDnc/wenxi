@@ -6,8 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../archive/archive_extractor.dart';
 import '../archive/archive_format.dart';
-import '../archive/archive_contents.dart';
-import '../archive/archive_opener.dart';
+import '../archive/archive_preview.dart';
 import 'common.dart';
 
 /// Lists one local archive, asks for a password when needed and runs the
@@ -66,21 +65,14 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
   }
 
   Future<void> _inspect() async {
-    ArchiveContents? reader;
     try {
-      reader = await openArchiveContents(widget.archivePath);
-      final format = reader.format;
-      final fileCount = reader.entries
-          .where((entry) => !entry.isDirectory)
-          .length;
-      final totalBytes = reader.totalUncompressedSize;
-      final encrypted = reader.hasEncryptedEntries;
+      final preview = await inspectArchive(widget.archivePath);
       if (!mounted) return;
       setState(() {
-        _format = format;
-        _fileCount = fileCount;
-        _totalBytes = totalBytes;
-        _encrypted = encrypted;
+        _format = preview.format;
+        _fileCount = preview.fileCount;
+        _totalBytes = preview.totalBytes;
+        _encrypted = preview.encrypted;
         _stage = _Stage.ready;
       });
     } catch (error) {
@@ -89,8 +81,6 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
         _inspectError = errorText(error);
         _stage = _Stage.failed;
       });
-    } finally {
-      await reader?.close();
     }
   }
 

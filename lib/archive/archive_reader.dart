@@ -51,18 +51,9 @@ class ArchiveReader implements ArchiveContents {
   static const _chunkSize = 64 * 1024;
   static const _maxCentralDirectoryBytes = 64 * 1024 * 1024;
 
-  static int get _zipLocal => 0x04034b50;
-  static int get _zipCentral => 0x02014b50;
-  static int get _zipEocd => 0x06054b50;
-
-  static int get _dzipLocal => 0x04034155;
-  static int get _dzipCentral => 0x02014155;
-  static int get _dzipEocd => 0x06054155;
-
   static const _zip64LocatorSignature = 0x07064b50;
 
-  int get _localSignature =>
-      format == ArchiveFormat.zip ? _zipLocal : _dzipLocal;
+  int get _localSignature => archiveLocalFileHeaderSignature(format);
 
   @override
   bool get hasEncryptedEntries => entries.any((e) => e.isEncrypted);
@@ -100,8 +91,8 @@ class ArchiveReader implements ArchiveContents {
     // whose central-directory pointer is valid.
     final tailLength = math.min(length, 22 + 0xffff + 64);
     final tail = await _readExactly(file, length - tailLength, tailLength);
-    final eocdSig = format == ArchiveFormat.zip ? _zipEocd : _dzipEocd;
-    final centralSig = format == ArchiveFormat.zip ? _zipCentral : _dzipCentral;
+    final eocdSig = archiveEndOfCentralDirectorySignature(format);
+    final centralSig = archiveCentralDirectoryHeaderSignature(format);
 
     int? eocdAt;
     int cdOffset = 0;

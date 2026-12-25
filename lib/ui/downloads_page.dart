@@ -506,6 +506,18 @@ class _DownloadsPageState extends State<DownloadsPage>
         rowKey: ValueKey(('download-folder', folder.id)),
         name: label,
         directory: true,
+        leading: _selecting
+            ? SizedBox(
+                width: 32,
+                child: Checkbox(
+                  key: ValueKey('download-select-folder-${folder.id}'),
+                  tristate: true,
+                  value: allSelected ? true : (someSelected ? null : false),
+                  semanticLabel: '选择 $label',
+                  onChanged: _batching ? null : (_) => _toggleTasks(visibleIds),
+                ),
+              )
+            : null,
         onTap: _batching
             ? null
             : (_selecting ? () => _toggleTasks(visibleIds) : open),
@@ -530,12 +542,7 @@ class _DownloadsPageState extends State<DownloadsPage>
           ),
         ),
         trailing: _selecting
-            ? Checkbox(
-                tristate: true,
-                value: allSelected ? true : (someSelected ? null : false),
-                semanticLabel: '选择 $label',
-                onChanged: _batching ? null : (_) => _toggleTasks(visibleIds),
-              )
+            ? const SizedBox.shrink()
             : Icon(
                 CupertinoIcons.chevron_right,
                 size: 16,

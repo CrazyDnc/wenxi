@@ -311,6 +311,18 @@ void main() {
     await tester.longPress(folder);
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(getCount()).data, '已选 1 项');
+    final folderCheckbox = find.byKey(
+      const ValueKey('download-select-folder-trip-batch'),
+    );
+    expect(folderCheckbox, findsOneWidget);
+    expect(
+      find.descendant(of: folder, matching: find.byType(Checkbox)),
+      findsOneWidget,
+    );
+    expect(
+      tester.getRect(folderCheckbox).left,
+      lessThan(tester.getRect(folder).left + 40),
+    );
     await tester.tap(action('delete'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('downloads-confirm-delete')));

@@ -7,16 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../app_services.dart';
+import '../archive/archive_compressor.dart';
+import '../archive/archive_errors.dart';
 import '../archive/archive_extractor.dart';
 import '../archive/archive_format.dart';
+import '../archive/archive_preview.dart';
 import '../core/json.dart';
 import '../data/local_file_operations.dart';
-import '../platform/desktop_actions.dart';
 import '../platform/completed_file_actions.dart';
 import '../playback/playback_sources.dart';
 import '../preview/document_format.dart';
 import 'app_popup_menu.dart';
-import 'archive_extract_dialog.dart';
 import 'common.dart';
 import 'document_preview.dart';
 import 'player_page.dart';
@@ -32,6 +33,39 @@ class _LocalFile {
   final String path, name;
   final bool isDirectory;
   final int size;
+}
+
+enum _ArchiveJobKind { extract, compress }
+
+class _ArchiveJob {
+  _ArchiveJob({required this.kind, required this.name});
+
+  final _ArchiveJobKind kind;
+  final String name;
+  int filesDone = 0;
+  int filesTotal = 0;
+  int bytesDone = 0;
+  int bytesTotal = 0;
+  String currentName = '';
+  VoidCallback? cancel;
+
+  String get actionLabel => kind == _ArchiveJobKind.extract ? '解压' : '压缩';
+
+  double? get fraction {
+    if (bytesTotal > 0) {
+      return (bytesDone / bytesTotal).clamp(0.0, 1.0).toDouble();
+    }
+    if (filesTotal > 0) {
+      return (filesDone / filesTotal).clamp(0.0, 1.0).toDouble();
+    }
+    return null;
+  }
+
+  String get progressLabel {
+    if (filesTotal == 0 && bytesTotal == 0) return '正在准备$actionLabel…';
+    return '正在$actionLabel $filesDone/$filesTotal · '
+        '${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}';
+  }
 }
 
 /// The bottom "文件" tab: a plain directory browser rooted at the app-managed
@@ -61,6 +95,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   int _generation = 0;
   bool _selectionMode = false;
   final _selectedPaths = <String>{};
+  _ArchiveJob? _archiveJob;
 
   LocalFileOperations? get _operations {
     final root = _root;
@@ -101,6 +136,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   @override
   void dispose() {
+    _archiveJob?.cancel?.call();
     widget.services.localFilesNavigation.removeListener(_onNavigationRequest);
     if (widget.services.localFilesSelection.value) {
       widget.services.localFilesSelection.value = false;
@@ -255,8 +291,68 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             _buildToolbar(colors),
           Divider(height: 1, color: border(context)),
           Expanded(child: _buildBody(colors)),
+          if (_archiveJob != null) _buildArchiveProgress(colors),
           if (_selectionMode) _buildSelectionBar(colors),
         ],
+      ),
+    );
+  }
+
+  Widget _buildArchiveProgress(ColorScheme colors) {
+    final job = _archiveJob;
+    if (job == null) return const SizedBox.shrink();
+    return DecoratedBox(
+      key: const Key('local-files-archive-progress'),
+      decoration: BoxDecoration(
+        color: backgroundSurface(context),
+        border: Border(top: BorderSide(color: border(context), width: .5)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    LinearProgressIndicator(
+                      key: const Key('local-files-archive-progress-bar'),
+                      value: job.fraction,
+                      minHeight: 4,
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      job.progressLabel,
+                      key: const Key('local-files-archive-progress-text'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    if (job.currentName.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        job.currentName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                key: const Key('local-files-archive-cancel'),
+                tooltip: '取消${job.actionLabel}',
+                onPressed: job.cancel,
+                icon: const Icon(CupertinoIcons.xmark),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -481,10 +577,14 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   Widget _buildRow(_LocalFile entry, ColorScheme colors) {
     final selected = _selectedPaths.contains(entry.path);
+    final canExtract = !entry.isDirectory && isSupportedArchiveName(entry.name);
     return InkWell(
       key: ValueKey('local-file-${entry.name}'),
       onTap: () =>
           _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
+      onDoubleTap: !_selectionMode && canExtract
+          ? () => unawaited(_extract(entry))
+          : null,
       onLongPress: () {
         if (_selectionMode) return;
         setState(() {
@@ -535,10 +635,10 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                 tooltip: '文件操作',
                 icon: CupertinoIcons.ellipsis,
                 actions: [
-                  if (!entry.isDirectory && isSupportedArchiveName(entry.name))
+                  if (canExtract)
                     const AppMenuAction(
                       value: 'extract',
-                      label: '解压…',
+                      label: '解压',
                       icon: CupertinoIcons.archivebox,
                     ),
                   if (!entry.isDirectory)
@@ -547,6 +647,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                       label: '分享文件',
                       icon: CupertinoIcons.share,
                     ),
+                  const AppMenuAction(
+                    value: 'compress',
+                    label: '压缩',
+                    icon: CupertinoIcons.archivebox,
+                  ),
                   const AppMenuAction(
                     value: 'rename',
                     label: '重命名',
@@ -600,6 +705,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     switch (action) {
       case 'extract':
         await _extract(entry);
+      case 'compress':
+        await _compress(entry);
       case 'share':
         await _share(entry);
       case 'rename':
@@ -612,25 +719,161 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   }
 
   Future<void> _extract(_LocalFile entry) async {
-    final result = await showDialog<String>(
+    final active = _archiveJob;
+    if (active != null) {
+      message(context, '正在${active.actionLabel} ${active.name}，请稍候');
+      return;
+    }
+    final job = _ArchiveJob(kind: _ArchiveJobKind.extract, name: entry.name);
+    setState(() => _archiveJob = job);
+    final parent = p.dirname(entry.path);
+    try {
+      final preview = await inspectArchive(entry.path);
+      if (!mounted || _archiveJob != job) return;
+      setState(() {
+        job.filesTotal = preview.fileCount;
+        job.bytesTotal = preview.totalBytes;
+      });
+      final free = await widget.services.files.freeBytes(parent);
+      if (!mounted || _archiveJob != job) return;
+      if (free >= 0 && free < preview.totalBytes + 16 * 1024 * 1024) {
+        setState(() => _archiveJob = null);
+        message(context, '可用空间不足，需要约 ${formatBytes(preview.totalBytes)}');
+        return;
+      }
+
+      String? password;
+      String? passwordError;
+      while (true) {
+        if (preview.encrypted) {
+          final entered = await showDialog<String>(
+            context: context,
+            builder: (_) => _ArchivePasswordDialog(
+              name: entry.name,
+              errorText: passwordError,
+            ),
+          );
+          if (!mounted || _archiveJob != job) return;
+          if (entered == null) {
+            setState(() => _archiveJob = null);
+            return;
+          }
+          password = entered;
+        }
+        final extraction = ArchiveExtraction(
+          request: ArchiveExtractionRequest(
+            archivePath: entry.path,
+            parentDirectory: parent,
+            folderName: archiveFolderNameFromPath(entry.path),
+            password: preview.encrypted ? password : null,
+          ),
+          onProgress: (progress) {
+            if (!mounted || _archiveJob != job) return;
+            setState(() {
+              job.filesDone = progress.filesDone;
+              job.filesTotal = progress.filesTotal;
+              job.bytesDone = progress.bytesDone;
+              job.bytesTotal = progress.bytesTotal;
+              job.currentName = progress.currentName;
+            });
+          },
+        );
+        job.cancel = extraction.cancel;
+        setState(() {
+          job.filesDone = 0;
+          job.bytesDone = 0;
+          job.currentName = '';
+        });
+        try {
+          final result = await extraction.start();
+          if (!mounted) return;
+          setState(() => _archiveJob = null);
+          await _load();
+          if (!mounted) return;
+          final skipped = result.skipped > 0 ? '，跳过 ${result.skipped} 项' : '';
+          message(context, '已解压到 ${p.basename(result.directory)}$skipped');
+          return;
+        } on ArchivePasswordException catch (error) {
+          if (!mounted || _archiveJob != job) return;
+          if (!preview.encrypted) {
+            setState(() => _archiveJob = null);
+            message(context, errorText(error));
+            return;
+          }
+          passwordError = errorText(error);
+          job.cancel = null;
+        } on ArchiveExtractionCancelled {
+          if (!mounted) return;
+          setState(() => _archiveJob = null);
+          message(context, '已取消解压');
+          return;
+        } catch (error) {
+          if (!mounted) return;
+          setState(() => _archiveJob = null);
+          message(context, errorText(error));
+          return;
+        }
+      }
+    } catch (error) {
+      if (!mounted || _archiveJob != job) return;
+      setState(() => _archiveJob = null);
+      message(context, errorText(error));
+    }
+  }
+
+  Future<void> _compress(_LocalFile entry) async {
+    final active = _archiveJob;
+    if (active != null) {
+      message(context, '正在${active.actionLabel} ${active.name}，请稍候');
+      return;
+    }
+    final format = await showDialog<ArchiveFormat>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => ArchiveExtractDialog(
-        archivePath: entry.path,
-        parentDirectory: p.dirname(entry.path),
-        folderName: archiveFolderNameFromPath(entry.path),
-        freeBytes: widget.services.files.freeBytes,
-        onReveal: Platform.isMacOS
-            ? (directory) =>
-                  revealDesktopFile(directory, widget.services.windows)
-            : null,
-      ),
+      builder: (_) => const _ArchiveCompressionDialog(),
     );
-    if (!mounted) return;
-    if (result != null) {
-      _openDirectory(result);
-    } else {
+    if (!mounted || format == null) return;
+    if (_archiveJob != null) {
+      message(context, '另一个压缩任务正在进行，请稍候');
+      return;
+    }
+    final job = _ArchiveJob(kind: _ArchiveJobKind.compress, name: entry.name);
+    setState(() => _archiveJob = job);
+    final compression = ArchiveCompression(
+      request: ArchiveCompressionRequest(
+        sourcePath: entry.path,
+        parentDirectory: p.dirname(entry.path),
+        targetName: archiveCompressionName(entry.name, format),
+        format: format,
+      ),
+      onProgress: (progress) {
+        if (!mounted || _archiveJob != job) return;
+        setState(() {
+          job.filesDone = progress.filesDone;
+          job.filesTotal = progress.filesTotal;
+          job.bytesDone = progress.bytesDone;
+          job.bytesTotal = progress.bytesTotal;
+          job.currentName = progress.currentName;
+        });
+      },
+    );
+    job.cancel = compression.cancel;
+    setState(() {});
+    try {
+      final result = await compression.start();
+      if (!mounted) return;
+      setState(() => _archiveJob = null);
       await _load();
+      if (!mounted) return;
+      final skipped = result.skipped > 0 ? '，跳过 ${result.skipped} 项' : '';
+      message(context, '已压缩为 ${p.basename(result.path)}$skipped');
+    } on ArchiveCompressionCancelled {
+      if (!mounted) return;
+      setState(() => _archiveJob = null);
+      message(context, '已取消压缩');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _archiveJob = null);
+      message(context, errorText(error));
     }
   }
 
@@ -921,6 +1164,138 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     }
     if (!mounted) return;
     message(context, '暂不支持预览此类型的文件，可使用分享');
+  }
+}
+
+class _ArchiveCompressionDialog extends StatefulWidget {
+  const _ArchiveCompressionDialog();
+
+  @override
+  State<_ArchiveCompressionDialog> createState() =>
+      _ArchiveCompressionDialogState();
+}
+
+class _ArchiveCompressionDialogState extends State<_ArchiveCompressionDialog> {
+  ArchiveFormat _format = ArchiveFormat.zip;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('压缩格式'),
+      content: RadioGroup<ArchiveFormat>(
+        groupValue: _format,
+        onChanged: (value) {
+          if (value != null) setState(() => _format = value);
+        },
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RadioListTile<ArchiveFormat>(
+              key: Key('local-files-compress-format-zip'),
+              value: ArchiveFormat.zip,
+              title: Text('ZIP'),
+              subtitle: Text('通用格式'),
+            ),
+            RadioListTile<ArchiveFormat>(
+              key: Key('local-files-compress-format-dzip'),
+              value: ArchiveFormat.dzip,
+              title: Text('DZIP'),
+              subtitle: Text('解压专家格式'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('local-files-compress-cancel'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('local-files-compress-confirm'),
+          onPressed: () => Navigator.pop(context, _format),
+          child: const Text('压缩'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ArchivePasswordDialog extends StatefulWidget {
+  const _ArchivePasswordDialog({required this.name, this.errorText});
+
+  final String name;
+  final String? errorText;
+
+  @override
+  State<_ArchivePasswordDialog> createState() => _ArchivePasswordDialogState();
+}
+
+class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
+  final _password = TextEditingController();
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _error = widget.errorText;
+  }
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _password.text;
+    if (value.isEmpty) {
+      setState(() => _error = '请输入密码');
+      return;
+    }
+    Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('压缩包已加密'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('${widget.name} 需要密码才能解压。'),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('local-files-archive-password'),
+              controller: _password,
+              autofocus: true,
+              obscureText: true,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                labelText: '密码',
+                errorText: _error,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('local-files-archive-password-cancel'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('local-files-archive-password-submit'),
+          onPressed: _submit,
+          child: const Text('解压'),
+        ),
+      ],
+    );
   }
 }
 

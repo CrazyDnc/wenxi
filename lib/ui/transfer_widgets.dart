@@ -14,6 +14,7 @@ class TransferTaskRow extends StatelessWidget {
     required this.trailing,
     required this.platformMark,
     this.badge,
+    this.leading,
     this.onLongPress,
   });
 
@@ -23,6 +24,10 @@ class TransferTaskRow extends StatelessWidget {
   final VoidCallback? onTap, onLongPress;
   final Widget subtitle, progress, trailing, platformMark;
   final Widget? badge;
+
+  /// Replaces the file/folder glyph at the start of the row. Selection-mode
+  /// checkboxes use this so file and folder rows share the same left slot.
+  final Widget? leading;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -39,7 +44,7 @@ class TransferTaskRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            FileGlyph(name, directory: directory, size: 30),
+            leading ?? FileGlyph(name, directory: directory, size: 30),
             const SizedBox(width: 10),
             Expanded(
               child: Column(

@@ -15,6 +15,38 @@ enum ArchiveFormat {
   final String label;
 }
 
+// Record signatures shared by the ZIP-family reader and writer. DZIP keeps
+// the ZIP layout and only swaps these signatures (`PK` -> `UA`).
+const zipLocalFileHeaderSignature = 0x04034b50;
+const zipCentralDirectoryHeaderSignature = 0x02014b50;
+const zipEndOfCentralDirectorySignature = 0x06054b50;
+const zipDataDescriptorSignature = 0x08074b50;
+
+const dzipLocalFileHeaderSignature = 0x04034155;
+const dzipCentralDirectoryHeaderSignature = 0x02014155;
+const dzipEndOfCentralDirectorySignature = 0x06054155;
+const dzipDataDescriptorSignature = 0x08074155;
+
+int archiveLocalFileHeaderSignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzipLocalFileHeaderSignature
+    : zipLocalFileHeaderSignature;
+
+int archiveCentralDirectoryHeaderSignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzipCentralDirectoryHeaderSignature
+    : zipCentralDirectoryHeaderSignature;
+
+int archiveEndOfCentralDirectorySignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzipEndOfCentralDirectorySignature
+    : zipEndOfCentralDirectorySignature;
+
+int archiveDataDescriptorSignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzipDataDescriptorSignature
+    : zipDataDescriptorSignature;
+
 // Little-endian uint32 of the first four bytes.
 const _zipLocalHeader = 0x04034b50;
 const _zipCentralHeader = 0x02014b50;
