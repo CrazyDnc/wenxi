@@ -687,3 +687,21 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   按跳过处理。新增测试覆盖批量移动/复制/序列重命名、未知文件静默，以及 `copy` 单测。
 - 验证（Linux 容器 Flutter 3.41.4 / Dart 3.11.1）：`verify.py test --concurrency 2` 运行
   归档与本地文件相关 11 个测试文件，**72 项通过**；`dart analyze` 无问题。本次尚未重新出包/安装。
+
+### 2026-12-25：批量移动/复制/重命名改动的双端出包与安装（`aa4c9ad`）
+
+- 未启用代理（`dl_proxy.sh` 探测为空），artifact 用 aria2c 直连下载；下载校验与包内
+  `SHA256SUMS.txt` 一致。
+- **macOS x64**：run 51796758595 一次全绿。artifact `macos-x64-test` id 17854416196，
+  100,439,978 字节；DMG SHA-256
+  `5e1c911714a73387a56873bc07096e58f60e9a3cd20c1fa3e86c4a33c9ff36fc`、ZIP
+  `4ca1560a47c038075a9ffe465fa1d42118b7f6e2030634eab119eebdaf0fa4c0`。备份上一版到
+  `.local/macos-backups/文析助手-2.6.0-before-batch-ops-20261225.app`；新 App.framework SHA
+  前缀 `6681697c…`（上一版 `f93d85de…`），含 `local-files-move-selected` /
+  `local-files-copy-selected` / `local-files-rename-selected` 标记，`codesign --verify
+  --deep --strict` 通过，已启动 PID 5776。
+- **iOS arm64**：run 51796765837 步骤 1–10 成功（步骤 11 模拟器架构不匹配仍失败，不影响
+  device IPA）。artifact id 17854110672，40,397,716 字节；IPA 40,397,015 字节，SHA-256
+  `51be25cab680832be427b59a95f29d1427e0332947062e64cc82090e865a6627`，同样含三个批量
+  操作的标记。Sideloadly installations id 23：22:29:00 创建、22:29:06 完成，`last_error`
+  空、`failures_count=0`。手机端界面仍待确认。
