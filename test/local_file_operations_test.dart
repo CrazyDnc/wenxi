@@ -172,4 +172,81 @@ void main() {
       );
     },
   );
+
+  test('copies files without overwriting and numbers conflicts', () async {
+    final source = await file('one/a.txt', 'alpha');
+    await file('a.txt', 'existing');
+    final result = await ops.copy(source.path, root.path);
+    expect(result.path, p.join(root.path, 'a (2).txt'));
+    expect(result.skipped, 0);
+    expect(File(result.path).readAsStringSync(), 'alpha');
+    expect(File(p.join(root.path, 'one', 'a.txt')).readAsStringSync(), 'alpha');
+    expect(File(p.join(root.path, 'a.txt')).readAsStringSync(), 'existing');
+
+    final sameFolder = await ops.copy(source.path, p.join(root.path, 'one'));
+    expect(sameFolder.path, p.join(root.path, 'one', 'a (2).txt'));
+    expect(File(sameFolder.path).readAsStringSync(), 'alpha');
+  });
+
+  test('copies folders recursively and skips symlinks inside them', () async {
+    await file('tree/a.txt', 'a');
+    await file('tree/nested/b.txt', 'b');
+    await Directory(p.join(root.path, 'tree', 'empty')).create();
+    var createdLink = false;
+    if (!Platform.isWindows) {
+      try {
+        await Link(
+          p.join(root.path, 'tree', 'link'),
+        ).create(p.join(root.path, 'tree', 'a.txt'));
+        createdLink = true;
+      } catch (_) {}
+    }
+    final result = await ops.copy(p.join(root.path, 'tree'), root.path);
+    expect(result.path, p.join(root.path, 'tree (2)'));
+    expect(File(p.join(result.path, 'a.txt')).readAsStringSync(), 'a');
+    expect(
+      File(p.join(result.path, 'nested', 'b.txt')).readAsStringSync(),
+      'b',
+    );
+    expect(Directory(p.join(result.path, 'empty')).existsSync(), isTrue);
+    if (createdLink) {
+      expect(result.skipped, 1);
+      expect(
+        FileSystemEntity.typeSync(
+          p.join(result.path, 'link'),
+          followLinks: false,
+        ),
+        FileSystemEntityType.notFound,
+      );
+    }
+    expect(
+      root.listSync().where(
+        (entry) => p.basename(entry.path).startsWith('.asterlink-copy-'),
+      ),
+      isEmpty,
+    );
+  });
+
+  test(
+    'copy refuses outside roots and destinations inside the source',
+    () async {
+      await file('tree/a.txt', 'a');
+      await Directory(p.join(root.path, 'tree', 'nested')).create();
+      await expectLater(
+        ops.copy(
+          p.join(root.path, 'tree'),
+          p.join(root.path, 'tree', 'nested'),
+        ),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        ops.copy(p.join(root.path, 'tree'), temp.path),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        ops.copy(p.join(root.path, 'missing'), root.path),
+        throwsA(isA<AppException>()),
+      );
+    },
+  );
 }

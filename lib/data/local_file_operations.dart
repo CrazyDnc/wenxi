@@ -226,4 +226,98 @@ class LocalFileOperations {
         await File(absolute).delete();
     }
   }
+
+  /// Copies [path] into [destinationDirectory] as a new file or folder.
+  ///
+  /// Unlike [move], copying into the source's own parent is allowed; a ` (2)`
+  /// suffix is picked instead of overwriting the source or any existing item.
+  /// Symbolic links and special files below the source are skipped and counted.
+  Future<LocalCopyResult> copy(String path, String destinationDirectory) async {
+    final source = _inside(path);
+    _notRoot(source);
+    final destination = _inside(destinationDirectory);
+    if (await _type(destination) != FileSystemEntityType.directory) {
+      throw const AppException('目标文件夹不存在');
+    }
+    final sourceType = await _type(source);
+    if (sourceType == FileSystemEntityType.notFound) {
+      throw const AppException('文件不存在或已被移动');
+    }
+    if (sourceType == FileSystemEntityType.link) {
+      throw const AppException('不支持复制符号链接');
+    }
+    if (sourceType != FileSystemEntityType.file &&
+        sourceType != FileSystemEntityType.directory) {
+      throw const AppException('不支持复制这种文件');
+    }
+    if (sourceType == FileSystemEntityType.directory &&
+        (p.equals(source, destination) || p.isWithin(source, destination))) {
+      throw const AppException('不能复制到自身或其子目录');
+    }
+    final targetName = await availableName(destination, p.basename(source));
+    final target = p.join(destination, targetName);
+    final stamp =
+        '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 32)}';
+    final stagingPath = p.join(destination, '.asterlink-copy-$stamp.part');
+    var committed = false;
+    try {
+      var skipped = 0;
+      if (sourceType == FileSystemEntityType.directory) {
+        final staging = Directory(stagingPath);
+        await staging.create();
+        skipped = await _copyDirectoryContents(Directory(source), staging);
+        await staging.rename(target);
+      } else {
+        final staging = File(stagingPath);
+        await File(source).copy(staging.path);
+        await staging.rename(target);
+      }
+      committed = true;
+      return LocalCopyResult(path: target, skipped: skipped);
+    } finally {
+      if (!committed) {
+        try {
+          final staging = FileSystemEntity.typeSync(
+            stagingPath,
+            followLinks: false,
+          );
+          if (staging == FileSystemEntityType.directory) {
+            await Directory(stagingPath).delete(recursive: true);
+          } else if (staging == FileSystemEntityType.file) {
+            await File(stagingPath).delete();
+          }
+        } catch (_) {
+          // Best effort; the hidden staging name is not shown in the list.
+        }
+      }
+    }
+  }
+
+  Future<int> _copyDirectoryContents(Directory source, Directory target) async {
+    var skipped = 0;
+    await for (final entity in source.list(followLinks: false)) {
+      final name = p.basename(entity.path);
+      if (entity is Link) {
+        skipped++;
+        continue;
+      }
+      if (entity is Directory) {
+        final next = Directory(p.join(target.path, name));
+        await next.create();
+        skipped += await _copyDirectoryContents(entity, next);
+      } else if (entity is File) {
+        await entity.copy(p.join(target.path, name));
+      } else {
+        skipped++;
+      }
+    }
+    return skipped;
+  }
+}
+
+class LocalCopyResult {
+  const LocalCopyResult({required this.path, required this.skipped});
+
+  final String path;
+  final int skipped;
 }

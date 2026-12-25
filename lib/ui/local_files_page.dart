@@ -396,14 +396,29 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     child: SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 4,
+          runSpacing: 4,
           children: [
-            Expanded(
-              child: Text(
-                '删除后不可恢复',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
+            TextButton.icon(
+              key: const Key('local-files-move-selected'),
+              onPressed: _selectedPaths.isEmpty ? null : _moveSelected,
+              icon: const Icon(CupertinoIcons.folder, size: 18),
+              label: const Text('移动'),
+            ),
+            TextButton.icon(
+              key: const Key('local-files-copy-selected'),
+              onPressed: _selectedPaths.isEmpty ? null : _copySelected,
+              icon: const Icon(CupertinoIcons.doc_on_doc, size: 18),
+              label: const Text('复制'),
+            ),
+            TextButton.icon(
+              key: const Key('local-files-rename-selected'),
+              onPressed: _selectedPaths.isEmpty ? null : _renameSelected,
+              icon: const Icon(CupertinoIcons.pencil, size: 18),
+              label: const Text('重命名'),
             ),
             FilledButton.icon(
               key: const Key('local-files-delete-selected'),
@@ -1015,27 +1030,174 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   }
 
   Future<void> _move(_LocalFile entry) async {
+    await _moveEntries([entry]);
+  }
+
+  List<_LocalFile> get _selectedEntries {
+    final entries = _entries;
+    if (entries == null) return const [];
+    return entries
+        .where((entry) => _selectedPaths.contains(entry.path))
+        .toList(growable: false);
+  }
+
+  Future<void> _moveSelected() => _moveEntries(_selectedEntries);
+
+  Future<void> _moveEntries(List<_LocalFile> entries) async {
     final ops = _operations;
     final root = _root;
-    if (ops == null || root == null) return;
-    final destination = await showDialog<String>(
-      context: context,
-      builder: (_) => _MoveDestinationDialog(
-        root: root,
-        initialDirectory: p.dirname(entry.path),
-        sourcePath: entry.path,
-        sourceIsDirectory: entry.isDirectory,
+    if (ops == null || root == null || entries.isEmpty) return;
+    final destination = await _pickDestination(entries, copy: false);
+    if (!mounted || destination == null) return;
+    var moved = 0, skipped = 0;
+    String? firstError;
+    for (final entry in entries) {
+      if (p.equals(p.dirname(entry.path), destination)) {
+        skipped++;
+        continue;
+      }
+      try {
+        final next = await ops.move(entry.path, destination);
+        await widget.services.downloads.retargetSavedPaths(entry.path, next);
+        moved++;
+      } catch (error) {
+        firstError ??= errorText(error);
+      }
+    }
+    if (!mounted) return;
+    _finishBatchOperation();
+    await _load();
+    if (!mounted) return;
+    message(
+      context,
+      _batchMessage(
+        '已移动',
+        moved,
+        skipped: skipped,
+        failed: entries.length - moved - skipped,
+        firstError: firstError,
       ),
     );
+  }
+
+  Future<void> _copySelected() async {
+    final entries = _selectedEntries;
+    final ops = _operations;
+    if (ops == null || entries.isEmpty) return;
+    final destination = await _pickDestination(entries, copy: true);
     if (!mounted || destination == null) return;
-    try {
-      final next = await ops.move(entry.path, destination);
-      await widget.services.downloads.retargetSavedPaths(entry.path, next);
-      if (!mounted) return;
-      await _load();
-    } catch (error) {
-      if (mounted) message(context, errorText(error));
+    var copied = 0, skipped = 0;
+    String? firstError;
+    for (final entry in entries) {
+      try {
+        final result = await ops.copy(entry.path, destination);
+        skipped += result.skipped;
+        copied++;
+      } catch (error) {
+        firstError ??= errorText(error);
+      }
     }
+    if (!mounted) return;
+    _finishBatchOperation();
+    await _load();
+    if (!mounted) return;
+    message(
+      context,
+      _batchMessage(
+        '已复制',
+        copied,
+        skipped: skipped,
+        failed: entries.length - copied,
+        firstError: firstError,
+      ),
+    );
+  }
+
+  Future<String?> _pickDestination(
+    List<_LocalFile> entries, {
+    required bool copy,
+  }) {
+    final root = _root;
+    if (root == null || entries.isEmpty) return Future.value(null);
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _DestinationDialog(
+        root: root,
+        initialDirectory: p.dirname(entries.first.path),
+        sourcePaths: entries.map((entry) => entry.path).toList(growable: false),
+        sourceDirectories: entries
+            .where((entry) => entry.isDirectory)
+            .map((entry) => entry.path)
+            .toList(growable: false),
+        copy: copy,
+      ),
+    );
+  }
+
+  Future<void> _renameSelected() async {
+    final entries = _selectedEntries;
+    final ops = _operations;
+    if (ops == null || entries.isEmpty) return;
+    final existingNames =
+        _entries?.map((entry) => entry.name).toSet() ?? <String>{};
+    final newNames = await showDialog<List<String>>(
+      context: context,
+      builder: (_) =>
+          _BatchRenameDialog(entries: entries, existingNames: existingNames),
+    );
+    if (!mounted || newNames == null) return;
+    var renamed = 0, skipped = 0;
+    String? firstError;
+    for (var i = 0; i < entries.length && i < newNames.length; i++) {
+      final entry = entries[i];
+      final newName = newNames[i];
+      if (newName == entry.name) {
+        skipped++;
+        continue;
+      }
+      try {
+        final next = await ops.rename(entry.path, newName);
+        await widget.services.downloads.retargetSavedPaths(entry.path, next);
+        renamed++;
+      } catch (error) {
+        firstError ??= errorText(error);
+      }
+    }
+    if (!mounted) return;
+    _finishBatchOperation();
+    await _load();
+    if (!mounted) return;
+    message(
+      context,
+      _batchMessage(
+        '已重命名',
+        renamed,
+        skipped: skipped,
+        failed: entries.length - renamed - skipped,
+        firstError: firstError,
+      ),
+    );
+  }
+
+  void _finishBatchOperation() {
+    setState(() {
+      _selectionMode = false;
+      _selectedPaths.clear();
+    });
+    _syncSelection();
+  }
+
+  String _batchMessage(
+    String action,
+    int succeeded, {
+    int skipped = 0,
+    int failed = 0,
+    String? firstError,
+  }) {
+    final parts = <String>['$action $succeeded 项'];
+    if (skipped > 0) parts.add('跳过 $skipped 项');
+    if (failed > 0) parts.add('$failed 项失败：${firstError ?? '未知错误'}');
+    return parts.join('，');
   }
 
   Future<void> _deleteSelected() async {
@@ -1177,8 +1339,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       }
       return;
     }
-    if (!mounted) return;
-    message(context, '暂不支持预览此类型的文件，可使用分享');
+    // Other file types have no built-in preview; keep the tap silent.
   }
 }
 
@@ -1314,22 +1475,316 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
   }
 }
 
-class _MoveDestinationDialog extends StatefulWidget {
-  const _MoveDestinationDialog({
-    required this.root,
-    required this.initialDirectory,
-    required this.sourcePath,
-    required this.sourceIsDirectory,
-  });
+enum _BatchRenameMode { sequence, replace, affix }
 
-  final String root, initialDirectory, sourcePath;
-  final bool sourceIsDirectory;
+class _BatchRenamePlan {
+  const _BatchRenamePlan(this.name, this.error);
 
-  @override
-  State<_MoveDestinationDialog> createState() => _MoveDestinationDialogState();
+  final String name;
+  final String? error;
 }
 
-class _MoveDestinationDialogState extends State<_MoveDestinationDialog> {
+class _BatchRenameDialog extends StatefulWidget {
+  const _BatchRenameDialog({
+    required this.entries,
+    required this.existingNames,
+  });
+
+  final List<_LocalFile> entries;
+  final Set<String> existingNames;
+
+  @override
+  State<_BatchRenameDialog> createState() => _BatchRenameDialogState();
+}
+
+class _BatchRenameDialogState extends State<_BatchRenameDialog> {
+  _BatchRenameMode _mode = _BatchRenameMode.sequence;
+  final _base = TextEditingController(text: '新名称');
+  final _start = TextEditingController(text: '1');
+  final _find = TextEditingController();
+  final _replace = TextEditingController();
+  final _affix = TextEditingController();
+  bool _affixAtEnd = false;
+
+  @override
+  void dispose() {
+    _base.dispose();
+    _start.dispose();
+    _find.dispose();
+    _replace.dispose();
+    _affix.dispose();
+    super.dispose();
+  }
+
+  String _extensionOf(_LocalFile entry) =>
+      entry.isDirectory ? '' : p.extension(entry.name);
+
+  List<_BatchRenamePlan> _plans() {
+    final entries = widget.entries;
+    String? modeError;
+    final candidates = <String>[];
+    switch (_mode) {
+      case _BatchRenameMode.sequence:
+        final base = _base.text.trim();
+        final start = int.tryParse(_start.text.trim());
+        if (base.isEmpty) {
+          modeError = '请输入基名';
+        } else if (start == null || start < 0) {
+          modeError = '请输入有效的起始序号';
+        }
+        for (var i = 0; i < entries.length; i++) {
+          candidates.add(
+            modeError == null
+                ? '$base${start! + i}${_extensionOf(entries[i])}'
+                : '',
+          );
+        }
+      case _BatchRenameMode.replace:
+        final needle = _find.text;
+        if (needle.isEmpty) modeError = '请输入查找内容';
+        for (final entry in entries) {
+          candidates.add(
+            modeError == null
+                ? entry.name.replaceAll(needle, _replace.text)
+                : '',
+          );
+        }
+      case _BatchRenameMode.affix:
+        final extra = _affix.text;
+        if (extra.isEmpty) modeError = '请输入要添加的文本';
+        for (final entry in entries) {
+          final extension = _extensionOf(entry);
+          final stem = entry.name.substring(
+            0,
+            entry.name.length - extension.length,
+          );
+          candidates.add(
+            modeError == null
+                ? _affixAtEnd
+                      ? '$stem$extra$extension'
+                      : '$extra${entry.name}'
+                : '',
+          );
+        }
+    }
+    final counts = <String, int>{};
+    for (final candidate in candidates) {
+      if (candidate.isEmpty) continue;
+      counts[candidate] = (counts[candidate] ?? 0) + 1;
+    }
+    return List.generate(entries.length, (index) {
+      final entry = entries[index];
+      final candidate = candidates[index];
+      String? error = modeError;
+      error ??= validateLocalFileName(candidate);
+      if (error == null && candidate != entry.name) {
+        if (widget.existingNames.contains(candidate)) {
+          error = '同名文件或文件夹已存在';
+        } else if ((counts[candidate] ?? 0) > 1) {
+          error = '批内名称重复';
+        }
+      }
+      return _BatchRenamePlan(candidate, error);
+    });
+  }
+
+  void _refresh() => setState(() {});
+
+  List<Widget> _buildFields() {
+    switch (_mode) {
+      case _BatchRenameMode.sequence:
+        return [
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('local-files-batch-rename-base'),
+                  controller: _base,
+                  onChanged: (_) => _refresh(),
+                  decoration: const InputDecoration(
+                    labelText: '基名',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 110,
+                child: TextField(
+                  key: const Key('local-files-batch-rename-start'),
+                  controller: _start,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => _refresh(),
+                  decoration: const InputDecoration(
+                    labelText: '起始序号',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ];
+      case _BatchRenameMode.replace:
+        return [
+          TextField(
+            key: const Key('local-files-batch-rename-find'),
+            controller: _find,
+            onChanged: (_) => _refresh(),
+            decoration: const InputDecoration(
+              labelText: '查找',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const Key('local-files-batch-rename-replace'),
+            controller: _replace,
+            onChanged: (_) => _refresh(),
+            decoration: const InputDecoration(
+              labelText: '替换为',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ];
+      case _BatchRenameMode.affix:
+        return [
+          TextField(
+            key: const Key('local-files-batch-rename-affix'),
+            controller: _affix,
+            onChanged: (_) => _refresh(),
+            decoration: const InputDecoration(
+              labelText: '要添加的文本',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('前缀')),
+                ButtonSegment(value: true, label: Text('后缀')),
+              ],
+              selected: {_affixAtEnd},
+              onSelectionChanged: (values) {
+                if (values.isNotEmpty) {
+                  setState(() => _affixAtEnd = values.first);
+                }
+              },
+            ),
+          ),
+        ];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final plans = _plans();
+    final hasError = plans.any((plan) => plan.error != null);
+    final errorColor = Theme.of(context).colorScheme.error;
+    return AlertDialog(
+      title: const Text('批量重命名'),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SegmentedButton<_BatchRenameMode>(
+              segments: const [
+                ButtonSegment(
+                  value: _BatchRenameMode.sequence,
+                  label: Text('序号'),
+                ),
+                ButtonSegment(
+                  value: _BatchRenameMode.replace,
+                  label: Text('替换'),
+                ),
+                ButtonSegment(
+                  value: _BatchRenameMode.affix,
+                  label: Text('前后缀'),
+                ),
+              ],
+              selected: {_mode},
+              onSelectionChanged: (values) {
+                if (values.isNotEmpty) {
+                  setState(() => _mode = values.first);
+                }
+              },
+            ),
+            const SizedBox(height: 12),
+            ..._buildFields(),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 190),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: plans.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) {
+                  final entry = widget.entries[index];
+                  final plan = plans[index];
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${entry.name}  →  ${plan.name}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      if (plan.error != null)
+                        Text(
+                          plan.error!,
+                          style: TextStyle(fontSize: 11, color: errorColor),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('local-files-batch-rename-cancel'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('local-files-batch-rename-confirm'),
+          onPressed: hasError
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  plans.map((plan) => plan.name).toList(growable: false),
+                ),
+          child: const Text('重命名'),
+        ),
+      ],
+    );
+  }
+}
+
+class _DestinationDialog extends StatefulWidget {
+  const _DestinationDialog({
+    required this.root,
+    required this.initialDirectory,
+    required this.sourcePaths,
+    required this.sourceDirectories,
+    required this.copy,
+  });
+
+  final String root, initialDirectory;
+  final List<String> sourcePaths, sourceDirectories;
+  final bool copy;
+
+  @override
+  State<_DestinationDialog> createState() => _DestinationDialogState();
+}
+
+class _DestinationDialogState extends State<_DestinationDialog> {
   late String _current = widget.initialDirectory;
   List<Directory> _folders = const [];
   bool _loading = true;
@@ -1384,21 +1839,24 @@ class _MoveDestinationDialogState extends State<_MoveDestinationDialog> {
     _load();
   }
 
-  bool get _sameParent => p.equals(_current, p.dirname(widget.sourcePath));
+  bool get _sameParent =>
+      widget.sourcePaths.isNotEmpty &&
+      widget.sourcePaths.every(
+        (source) => p.equals(p.dirname(source), _current),
+      );
 
-  bool get _insideSource =>
-      widget.sourceIsDirectory &&
-      (p.equals(_current, widget.sourcePath) ||
-          p.isWithin(widget.sourcePath, _current));
+  bool get _insideSource => widget.sourceDirectories.any(
+    (source) => p.equals(_current, source) || p.isWithin(source, _current),
+  );
 
-  bool get _canMove => !_sameParent && !_insideSource;
+  bool get _canMove => !_insideSource && (widget.copy || !_sameParent);
 
   @override
   Widget build(BuildContext context) {
     final relative = p.relative(_current, from: widget.root);
     final label = relative == '.' ? p.basename(widget.root) : relative;
     return AlertDialog(
-      title: const Text('移动到'),
+      title: Text(widget.copy ? '复制到' : '移动到'),
       content: SizedBox(
         width: 360,
         height: 360,
@@ -1454,7 +1912,9 @@ class _MoveDestinationDialogState extends State<_MoveDestinationDialog> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  _insideSource ? '不能移动到自身或子目录' : '文件已经在这个文件夹中',
+                  _insideSource
+                      ? (widget.copy ? '不能复制到自身或子目录' : '不能移动到自身或子目录')
+                      : '文件已经在这个文件夹中',
                   style: TextStyle(
                     fontSize: 12,
                     color: Theme.of(context).colorScheme.error,
@@ -1472,7 +1932,7 @@ class _MoveDestinationDialogState extends State<_MoveDestinationDialog> {
         FilledButton(
           key: const Key('local-files-move-here'),
           onPressed: _canMove ? () => Navigator.pop(context, _current) : null,
-          child: const Text('移动到这里'),
+          child: Text(widget.copy ? '复制到这里' : '移动到这里'),
         ),
       ],
     );

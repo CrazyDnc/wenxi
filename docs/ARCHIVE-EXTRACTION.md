@@ -669,3 +669,21 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `20af18d7222f2e86bf6356cb02acd1c060876731b2e2a4d9fcd9024ab7a88e55`。
   Sideloadly installations id 22：16:35:32 创建、16:36:05 完成，`last_error` 空、
   `failures_count=0`，bundle 同前。手机端界面仍待确认。
+
+### 2026-12-25：文件页去掉不支持预览提示，新增批量移动/复制/重命名
+
+- `local_files_page.dart`：`_openFile` 识别不到内置预览格式时直接结束，不再弹
+  「暂不支持预览此类型的文件，可使用分享」；单击不支持文件保持静默。
+- 多选底栏由仅删除扩为 **移动 / 复制 / 重命名 / 删除 (N)**，使用 `Wrap` 以适配窄屏。
+  移动/复制共用泛化后的 `_DestinationDialog`（`sourcePaths`/`sourceDirectories`/`copy`，
+  阻止选入任一选中目录自身或子目录；复制允许目标就是源目录）。操作逐项执行、失败不中断，
+  结束清空选择、刷新并提示成功/跳过/失败数与首个原因；移动和重命名成功后同步
+  `retargetSavedPaths`。
+- `LocalFileOperations.copy`：新增文件/文件夹递归复制；同目录隐藏临时
+  `.asterlink-copy-*.part` 成功后原子改名；`availableName` 生成 ` (2)` 冲突名；跳过
+  内部符号链接和特殊文件并计数；拒绝复制到自身/子目录及根外。
+- `_BatchRenameDialog`：序号（基名+起始序号，文件保留扩展名）、查找替换、前缀/后缀三种模式，
+  实时列出「旧名 → 新名」；非法名字、与现有项同名或批内重名时标红并禁用确认；名字未变的项
+  按跳过处理。新增测试覆盖批量移动/复制/序列重命名、未知文件静默，以及 `copy` 单测。
+- 验证（Linux 容器 Flutter 3.41.4 / Dart 3.11.1）：`verify.py test --concurrency 2` 运行
+  归档与本地文件相关 11 个测试文件，**72 项通过**；`dart analyze` 无问题。本次尚未重新出包/安装。

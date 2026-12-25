@@ -178,26 +178,155 @@ void main() {
     }
   });
 
-  testWidgets(
-    'tapping an unknown file explains instead of opening another app',
-    (tester) async {
-      final (fixture, saved) = await create(tester);
-      try {
-        await tester.runAsync(
-          () => File(p.join(saved.path, 'data.bin')).writeAsString('x'),
-        );
-        await tester.tap(find.byKey(const Key('local-files-refresh')));
-        await _waitFor(
-          tester,
-          () => find.text('data.bin').evaluate().isNotEmpty,
-        );
-        await tester.tap(find.byKey(const ValueKey('local-file-data.bin')));
-        await tester.pumpAndSettle();
-        expect(find.text('暂不支持预览此类型的文件，可使用分享'), findsOneWidget);
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await fixture.close();
-      }
-    },
-  );
+  testWidgets('tapping an unknown file stays silent', (tester) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(
+        () => File(p.join(saved.path, 'data.bin')).writeAsString('x'),
+      );
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('data.bin').evaluate().isNotEmpty);
+      await tester.tap(find.byKey(const ValueKey('local-file-data.bin')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('暂不支持预览此类型的文件，可使用分享'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byKey(const ValueKey('local-file-data.bin')), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('selection bar moves several files into a folder', (
+    tester,
+  ) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'b.txt')).writeAsString('b');
+        await Directory(p.join(saved.path, 'two')).create();
+      });
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+      await tester.longPress(find.byKey(const ValueKey('local-file-a.txt')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('local-file-b.txt')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+      expect(
+        find.byKey(const Key('local-files-copy-selected')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('local-files-rename-selected')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('local-files-move-selected')));
+      await tester.pump();
+      await _waitFor(
+        tester,
+        () =>
+            find.byKey(const ValueKey('move-folder-two')).evaluate().isNotEmpty,
+      );
+      await tester.tap(find.byKey(const ValueKey('move-folder-two')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('local-files-move-here')));
+      await tester.pump();
+      await _waitFor(tester, () => find.text('已移动 2 项').evaluate().isNotEmpty);
+      expect(File(p.join(saved.path, 'two', 'a.txt')).existsSync(), isTrue);
+      expect(find.text('已选 2 项'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 1));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('selection bar copies several files into a folder', (
+    tester,
+  ) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'b.txt')).writeAsString('b');
+        await Directory(p.join(saved.path, 'two')).create();
+      });
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+      await tester.longPress(find.byKey(const ValueKey('local-file-a.txt')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('local-file-b.txt')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('local-files-copy-selected')));
+      await tester.pump();
+      await _waitFor(tester, () => find.text('复制到').evaluate().isNotEmpty);
+      expect(find.text('复制到'), findsOneWidget);
+      await _waitFor(
+        tester,
+        () =>
+            find.byKey(const ValueKey('move-folder-two')).evaluate().isNotEmpty,
+      );
+      await tester.tap(find.byKey(const ValueKey('move-folder-two')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('local-files-move-here')));
+      await tester.pump();
+      await _waitFor(tester, () => find.text('已复制 2 项').evaluate().isNotEmpty);
+      expect(find.text('已选 2 项'), findsNothing);
+      expect(File(p.join(saved.path, 'two', 'b.txt')).existsSync(), isTrue);
+      expect(File(p.join(saved.path, 'a.txt')).existsSync(), isTrue);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 1));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('selection bar renames several files with a sequence', (
+    tester,
+  ) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'b.txt')).writeAsString('b');
+      });
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+      await tester.longPress(find.byKey(const ValueKey('local-file-a.txt')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('local-file-b.txt')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('local-files-rename-selected')));
+      await tester.pumpAndSettle();
+      expect(find.text('批量重命名'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('local-files-batch-rename-base')),
+        'pic',
+      );
+      await tester.pump();
+      expect(find.text('a.txt  →  pic1.txt'), findsOneWidget);
+      expect(find.text('b.txt  →  pic2.txt'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('local-files-batch-rename-confirm')),
+      );
+      await tester.pump();
+      await _waitFor(tester, () => find.text('已重命名 2 项').evaluate().isNotEmpty);
+      expect(File(p.join(saved.path, 'pic1.txt')).existsSync(), isTrue);
+      expect(File(p.join(saved.path, 'a.txt')).existsSync(), isFalse);
+      expect(find.text('已选 2 项'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 1));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
 }
