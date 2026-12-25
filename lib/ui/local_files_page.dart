@@ -7,11 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../app_services.dart';
-import '../archive/archive_compressor.dart';
-import '../archive/archive_errors.dart';
-import '../archive/archive_extractor.dart';
+import '../archive/archive_queue.dart';
 import '../archive/archive_format.dart';
-import '../archive/archive_preview.dart';
 import '../core/json.dart';
 import '../data/local_file_operations.dart';
 import '../platform/completed_file_actions.dart';
@@ -33,39 +30,6 @@ class _LocalFile {
   final String path, name;
   final bool isDirectory;
   final int size;
-}
-
-enum _ArchiveJobKind { extract, compress }
-
-class _ArchiveJob {
-  _ArchiveJob({required this.kind, required this.name});
-
-  final _ArchiveJobKind kind;
-  final String name;
-  int filesDone = 0;
-  int filesTotal = 0;
-  int bytesDone = 0;
-  int bytesTotal = 0;
-  String currentName = '';
-  VoidCallback? cancel;
-
-  String get actionLabel => kind == _ArchiveJobKind.extract ? '解压' : '压缩';
-
-  double? get fraction {
-    if (bytesTotal > 0) {
-      return (bytesDone / bytesTotal).clamp(0.0, 1.0).toDouble();
-    }
-    if (filesTotal > 0) {
-      return (filesDone / filesTotal).clamp(0.0, 1.0).toDouble();
-    }
-    return null;
-  }
-
-  String get progressLabel {
-    if (filesTotal == 0 && bytesTotal == 0) return '正在准备$actionLabel…';
-    return '正在$actionLabel $filesDone/$filesTotal · '
-        '${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}';
-  }
 }
 
 /// The bottom "文件" tab: a plain directory browser rooted at the app-managed
@@ -95,7 +59,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   int _generation = 0;
   bool _selectionMode = false;
   final _selectedPaths = <String>{};
-  _ArchiveJob? _archiveJob;
+  final _archiveSettledSeen = <String>{};
+  bool _passwordPromptOpen = false;
 
   LocalFileOperations? get _operations {
     final root = _root;
@@ -107,6 +72,14 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     super.initState();
     widget.services.localFilesSelection.value = false;
     widget.services.localFilesNavigation.addListener(_onNavigationRequest);
+    final queue = widget.services.archives;
+    _archiveSettledSeen.addAll(
+      queue.tasks.where((task) => !task.isActive).map((task) => task.id),
+    );
+    queue.addListener(_onArchiveQueueChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_maybePromptArchivePassword());
+    });
     _root = widget.services.files.localFilesRoot;
     _current = _root;
     final target = widget.services.localFilesTarget;
@@ -120,7 +93,10 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   @override
   void didUpdateWidget(LocalFilesPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) unawaited(_load());
+    if (widget.active && !oldWidget.active) {
+      unawaited(_load());
+      unawaited(_maybePromptArchivePassword());
+    }
     if (!widget.active && oldWidget.active && _selectionMode) {
       _selectionMode = false;
       _selectedPaths.clear();
@@ -136,7 +112,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   @override
   void dispose() {
-    _archiveJob?.cancel?.call();
+    widget.services.archives.removeListener(_onArchiveQueueChanged);
     widget.services.localFilesNavigation.removeListener(_onNavigationRequest);
     if (widget.services.localFilesSelection.value) {
       widget.services.localFilesSelection.value = false;
@@ -291,16 +267,30 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             _buildToolbar(colors),
           Divider(height: 1, color: border(context)),
           Expanded(child: _buildBody(colors)),
-          if (_archiveJob != null) _buildArchiveProgress(colors),
+          if (!_selectionMode && widget.services.archives.hasActive)
+            _buildArchiveQueueBar(colors),
           if (_selectionMode) _buildSelectionBar(colors),
         ],
       ),
     );
   }
 
-  Widget _buildArchiveProgress(ColorScheme colors) {
-    final job = _archiveJob;
-    if (job == null) return const SizedBox.shrink();
+  Widget _buildArchiveQueueBar(ColorScheme colors) {
+    final queue = widget.services.archives;
+    final running = queue.runningTask;
+    final waiting = queue.waitingCount;
+    final passwords = queue.passwordCount;
+    final headline = running != null
+        ? '正在${running.actionLabel} ${running.name} · '
+              '${running.filesDone}/${running.filesTotal}'
+        : passwords > 0
+        ? '需要密码 $passwords 个任务'
+        : '$waiting 个归档任务等待中';
+    final summaryParts = <String>[
+      if (waiting > 0 && (running != null || passwords > 0)) '等待 $waiting',
+      if (passwords > 0 && running != null) '需要密码 $passwords',
+    ];
+    final summary = summaryParts.join(' · ');
     return DecoratedBox(
       key: const Key('local-files-archive-progress'),
       decoration: BoxDecoration(
@@ -309,48 +299,73 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    LinearProgressIndicator(
-                      key: const Key('local-files-archive-progress-bar'),
-                      value: job.fraction,
-                      minHeight: 4,
-                    ),
-                    const SizedBox(height: 7),
-                    Text(
-                      job.progressLabel,
-                      key: const Key('local-files-archive-progress-text'),
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    if (job.currentName.isNotEmpty) ...[
-                      const SizedBox(height: 2),
+        child: InkWell(
+          onTap: _showArchiveTasks,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (running != null) ...[
+                        LinearProgressIndicator(
+                          key: const Key('local-files-archive-progress-bar'),
+                          value: running.fraction,
+                          minHeight: 4,
+                        ),
+                        const SizedBox(height: 7),
+                      ],
                       Text(
-                        job.currentName,
+                        headline,
+                        key: const Key('local-files-archive-progress-text'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: colors.onSurfaceVariant,
-                        ),
+                        style: const TextStyle(fontSize: 12),
                       ),
+                      if (running != null &&
+                          running.currentName.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          running.currentName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (summary.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          summary,
+                          key: const Key(
+                            'local-files-archive-progress-summary',
+                          ),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              IconButton(
-                key: const Key('local-files-archive-cancel'),
-                tooltip: '取消${job.actionLabel}',
-                onPressed: job.cancel,
-                icon: const Icon(CupertinoIcons.xmark),
-              ),
-            ],
+                if (running != null)
+                  IconButton(
+                    key: const Key('local-files-archive-cancel'),
+                    tooltip: '取消${running.actionLabel}',
+                    onPressed: () => queue.cancel(running.id),
+                    icon: const Icon(CupertinoIcons.xmark),
+                  ),
+                IconButton(
+                  key: const Key('local-files-archive-open'),
+                  tooltip: '查看归档任务',
+                  onPressed: _showArchiveTasks,
+                  icon: const Icon(CupertinoIcons.chevron_up),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -388,6 +403,12 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     ),
   );
 
+  List<_LocalFile> get _selectedArchiveEntries => _selectedEntries
+      .where(
+        (entry) => !entry.isDirectory && isSupportedArchiveName(entry.name),
+      )
+      .toList(growable: false);
+
   Widget _buildSelectionBar(ColorScheme colors) => DecoratedBox(
     decoration: BoxDecoration(
       color: backgroundSurface(context),
@@ -396,39 +417,48 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     child: SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          spacing: 4,
-          runSpacing: 4,
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+        child: Row(
           children: [
-            TextButton.icon(
+            _SelectionAction(
               key: const Key('local-files-move-selected'),
+              icon: CupertinoIcons.folder,
+              label: '移动',
               onPressed: _selectedPaths.isEmpty ? null : _moveSelected,
-              icon: const Icon(CupertinoIcons.folder, size: 18),
-              label: const Text('移动'),
             ),
-            TextButton.icon(
+            _SelectionAction(
               key: const Key('local-files-copy-selected'),
+              icon: CupertinoIcons.doc_on_doc,
+              label: '复制',
               onPressed: _selectedPaths.isEmpty ? null : _copySelected,
-              icon: const Icon(CupertinoIcons.doc_on_doc, size: 18),
-              label: const Text('复制'),
             ),
-            TextButton.icon(
+            _SelectionAction(
               key: const Key('local-files-rename-selected'),
+              icon: CupertinoIcons.pencil,
+              label: '重命名',
               onPressed: _selectedPaths.isEmpty ? null : _renameSelected,
-              icon: const Icon(CupertinoIcons.pencil, size: 18),
-              label: const Text('重命名'),
             ),
-            FilledButton.icon(
+            _SelectionAction(
+              key: const Key('local-files-compress-selected'),
+              icon: CupertinoIcons.archivebox,
+              label: '压缩',
+              onPressed: _selectedPaths.isEmpty ? null : _compressSelected,
+            ),
+            _SelectionAction(
+              key: const Key('local-files-extract-selected'),
+              icon: CupertinoIcons.arrow_up_doc,
+              label: '解压',
+              onPressed: _selectedArchiveEntries.isEmpty
+                  ? null
+                  : _extractSelected,
+            ),
+            _SelectionAction(
               key: const Key('local-files-delete-selected'),
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
+              icon: CupertinoIcons.trash,
+              label: '删除',
+              badgeCount: _selectedPaths.length,
+              destructive: true,
               onPressed: _selectedPaths.isEmpty ? null : _deleteSelected,
-              icon: const Icon(CupertinoIcons.trash, size: 18),
-              label: Text('删除 (${_selectedPaths.length})'),
             ),
           ],
         ),
@@ -503,6 +533,16 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             tooltip: '刷新',
             onPressed: _loading ? null : _load,
             icon: const Icon(CupertinoIcons.arrow_clockwise),
+          ),
+          IconButton(
+            key: const Key('local-files-archive-tasks'),
+            tooltip: '归档任务',
+            onPressed: _showArchiveTasks,
+            icon: Badge.count(
+              count: widget.services.archives.activeCount,
+              isLabelVisible: widget.services.archives.activeCount > 0,
+              child: const Icon(CupertinoIcons.time),
+            ),
           ),
           AppPopupMenuButton<String>(
             key: const Key('local-files-add'),
@@ -649,6 +689,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                 key: ValueKey('local-file-menu-${entry.name}'),
                 tooltip: '文件操作',
                 icon: CupertinoIcons.ellipsis,
+                menuConstraints: const BoxConstraints(
+                  minWidth: 168,
+                  maxWidth: 224,
+                ),
+                compact: true,
                 actions: [
                   if (canExtract)
                     const AppMenuAction(
@@ -671,6 +716,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                     value: 'rename',
                     label: '重命名',
                     icon: CupertinoIcons.pencil,
+                  ),
+                  const AppMenuAction(
+                    value: 'copy',
+                    label: '复制到…',
+                    icon: CupertinoIcons.doc_on_doc,
                   ),
                   const AppMenuAction(
                     value: 'move',
@@ -716,6 +766,93 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     _syncSelection();
   }
 
+  void _onArchiveQueueChanged() {
+    if (!mounted) return;
+    final queue = widget.services.archives;
+    var refresh = false;
+    for (final task in queue.tasks) {
+      if (task.isActive) {
+        _archiveSettledSeen.remove(task.id);
+        continue;
+      }
+      if (!_archiveSettledSeen.add(task.id)) continue;
+      if (task.status == ArchiveTaskStatus.done) {
+        refresh = true;
+        if (!widget.active) continue;
+        final skipped = task.skipped > 0 ? '，跳过 ${task.skipped} 项' : '';
+        final name = p.basename(task.resultPath ?? '');
+        message(
+          context,
+          task.kind == ArchiveTaskKind.extract
+              ? '已解压到 $name$skipped'
+              : '已压缩为 $name$skipped',
+        );
+      } else if (task.status == ArchiveTaskStatus.failed && widget.active) {
+        message(context, task.error ?? '操作失败，请稍后重试');
+      }
+    }
+    setState(() {});
+    if (refresh) unawaited(_load());
+    if (widget.active) unawaited(_maybePromptArchivePassword());
+  }
+
+  Future<void> _maybePromptArchivePassword() async {
+    if (_passwordPromptOpen || !mounted || !widget.active) return;
+    ArchiveTask? pending;
+    for (final task in widget.services.archives.tasks) {
+      if (task.status == ArchiveTaskStatus.needsPassword) {
+        pending = task;
+        break;
+      }
+    }
+    if (pending == null) return;
+    final task = pending;
+    _passwordPromptOpen = true;
+    try {
+      final entered = await showDialog<String>(
+        context: context,
+        builder: (_) =>
+            _ArchivePasswordDialog(name: task.name, errorText: task.error),
+      );
+      if (!mounted) return;
+      if (entered == null) {
+        widget.services.archives.cancel(task.id);
+      } else {
+        widget.services.archives.setPassword(task.id, entered);
+      }
+    } finally {
+      _passwordPromptOpen = false;
+    }
+    if (mounted) unawaited(_maybePromptArchivePassword());
+  }
+
+  Future<void> _askArchivePassword(ArchiveTask task) async {
+    if (!mounted || task.status != ArchiveTaskStatus.needsPassword) return;
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (_) =>
+          _ArchivePasswordDialog(name: task.name, errorText: task.error),
+    );
+    if (!mounted || entered == null) return;
+    widget.services.archives.setPassword(task.id, entered);
+  }
+
+  Future<void> _showArchiveTasks() async {
+    final queue = widget.services.archives;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _ArchiveTaskSheet(
+        queue: queue,
+        onEnterPassword: (task) async {
+          Navigator.of(sheetContext).pop();
+          await _askArchivePassword(task);
+        },
+      ),
+    );
+  }
+
   Future<void> _entryAction(_LocalFile entry, String action) async {
     switch (action) {
       case 'extract':
@@ -726,6 +863,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         await _share(entry);
       case 'rename':
         await _rename(entry);
+      case 'copy':
+        await _copy(entry);
       case 'move':
         await _move(entry);
       case 'delete':
@@ -733,163 +872,56 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     }
   }
 
-  Future<void> _extract(_LocalFile entry) async {
-    final active = _archiveJob;
-    if (active != null) {
-      message(context, '正在${active.actionLabel} ${active.name}，请稍候');
-      return;
-    }
-    final job = _ArchiveJob(kind: _ArchiveJobKind.extract, name: entry.name);
-    setState(() => _archiveJob = job);
-    final parent = p.dirname(entry.path);
-    try {
-      final preview = await inspectArchive(entry.path);
-      if (!mounted || _archiveJob != job) return;
-      setState(() {
-        job.filesTotal = preview.fileCount;
-        job.bytesTotal = preview.totalBytes;
-      });
-      final free = await widget.services.files.freeBytes(parent);
-      if (!mounted || _archiveJob != job) return;
-      if (free >= 0 && free < preview.totalBytes + 16 * 1024 * 1024) {
-        setState(() => _archiveJob = null);
-        message(context, '可用空间不足，需要约 ${formatBytes(preview.totalBytes)}');
-        return;
-      }
-
-      String? password;
-      String? passwordError;
-      while (true) {
-        if (preview.encrypted) {
-          final entered = await showDialog<String>(
-            context: context,
-            builder: (_) => _ArchivePasswordDialog(
-              name: entry.name,
-              errorText: passwordError,
-            ),
-          );
-          if (!mounted || _archiveJob != job) return;
-          if (entered == null) {
-            setState(() => _archiveJob = null);
-            return;
-          }
-          password = entered;
-        }
-        final extraction = ArchiveExtraction(
-          request: ArchiveExtractionRequest(
-            archivePath: entry.path,
-            parentDirectory: parent,
-            folderName: archiveFolderNameFromPath(entry.path),
-            password: preview.encrypted ? password : null,
-          ),
-          onProgress: (progress) {
-            if (!mounted || _archiveJob != job) return;
-            setState(() {
-              job.filesDone = progress.filesDone;
-              job.filesTotal = progress.filesTotal;
-              job.bytesDone = progress.bytesDone;
-              job.bytesTotal = progress.bytesTotal;
-              job.currentName = progress.currentName;
-            });
-          },
-        );
-        job.cancel = extraction.cancel;
-        setState(() {
-          job.filesDone = 0;
-          job.bytesDone = 0;
-          job.currentName = '';
-        });
-        try {
-          final result = await extraction.start();
-          if (!mounted) return;
-          setState(() => _archiveJob = null);
-          await _load();
-          if (!mounted) return;
-          final skipped = result.skipped > 0 ? '，跳过 ${result.skipped} 项' : '';
-          message(context, '已解压到 ${p.basename(result.directory)}$skipped');
-          return;
-        } on ArchivePasswordException catch (error) {
-          if (!mounted || _archiveJob != job) return;
-          if (!preview.encrypted) {
-            setState(() => _archiveJob = null);
-            message(context, errorText(error));
-            return;
-          }
-          passwordError = errorText(error);
-          job.cancel = null;
-        } on ArchiveExtractionCancelled {
-          if (!mounted) return;
-          setState(() => _archiveJob = null);
-          message(context, '已取消解压');
-          return;
-        } catch (error) {
-          if (!mounted) return;
-          setState(() => _archiveJob = null);
-          message(context, errorText(error));
-          return;
-        }
-      }
-    } catch (error) {
-      if (!mounted || _archiveJob != job) return;
-      setState(() => _archiveJob = null);
-      message(context, errorText(error));
+  void _enqueueExtract(List<_LocalFile> entries) {
+    final queue = widget.services.archives;
+    for (final entry in entries) {
+      queue.addExtract(entry.path);
     }
   }
 
+  Future<void> _extract(_LocalFile entry) async {
+    _enqueueExtract([entry]);
+    message(context, '已加入解压队列');
+  }
+
+  Future<void> _extractSelected() async {
+    final entries = _selectedArchiveEntries;
+    if (entries.isEmpty) return;
+    final skipped = _selectedEntries.length - entries.length;
+    _enqueueExtract(entries);
+    _finishBatchOperation();
+    message(
+      context,
+      skipped > 0
+          ? '已加入 ${entries.length} 个解压任务，跳过 $skipped 个非压缩包'
+          : '已加入 ${entries.length} 个解压任务',
+    );
+  }
+
   Future<void> _compress(_LocalFile entry) async {
-    final active = _archiveJob;
-    if (active != null) {
-      message(context, '正在${active.actionLabel} ${active.name}，请稍候');
-      return;
-    }
     final format = await showDialog<ArchiveFormat>(
       context: context,
       builder: (_) => const _ArchiveCompressionDialog(),
     );
     if (!mounted || format == null) return;
-    if (_archiveJob != null) {
-      message(context, '另一个压缩任务正在进行，请稍候');
-      return;
-    }
-    final job = _ArchiveJob(kind: _ArchiveJobKind.compress, name: entry.name);
-    setState(() => _archiveJob = job);
-    final compression = ArchiveCompression(
-      request: ArchiveCompressionRequest(
-        sourcePath: entry.path,
-        parentDirectory: p.dirname(entry.path),
-        targetName: archiveCompressionName(entry.name, format),
-        format: format,
-      ),
-      onProgress: (progress) {
-        if (!mounted || _archiveJob != job) return;
-        setState(() {
-          job.filesDone = progress.filesDone;
-          job.filesTotal = progress.filesTotal;
-          job.bytesDone = progress.bytesDone;
-          job.bytesTotal = progress.bytesTotal;
-          job.currentName = progress.currentName;
-        });
-      },
+    widget.services.archives.addCompress(entry.path, format);
+    message(context, '已加入压缩队列');
+  }
+
+  Future<void> _compressSelected() async {
+    final entries = _selectedEntries;
+    if (entries.isEmpty) return;
+    final format = await showDialog<ArchiveFormat>(
+      context: context,
+      builder: (_) => const _ArchiveCompressionDialog(),
     );
-    job.cancel = compression.cancel;
-    setState(() {});
-    try {
-      final result = await compression.start();
-      if (!mounted) return;
-      setState(() => _archiveJob = null);
-      await _load();
-      if (!mounted) return;
-      final skipped = result.skipped > 0 ? '，跳过 ${result.skipped} 项' : '';
-      message(context, '已压缩为 ${p.basename(result.path)}$skipped');
-    } on ArchiveCompressionCancelled {
-      if (!mounted) return;
-      setState(() => _archiveJob = null);
-      message(context, '已取消压缩');
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _archiveJob = null);
-      message(context, errorText(error));
+    if (!mounted || format == null) return;
+    final queue = widget.services.archives;
+    for (final entry in entries) {
+      queue.addCompress(entry.path, format);
     }
+    _finishBatchOperation();
+    message(context, '已加入 ${entries.length} 个压缩任务');
   }
 
   Future<void> _share(_LocalFile entry) async {
@@ -1080,8 +1112,11 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     );
   }
 
-  Future<void> _copySelected() async {
-    final entries = _selectedEntries;
+  Future<void> _copy(_LocalFile entry) => _copyEntries([entry]);
+
+  Future<void> _copySelected() => _copyEntries(_selectedEntries);
+
+  Future<void> _copyEntries(List<_LocalFile> entries) async {
     final ops = _operations;
     if (ops == null || entries.isEmpty) return;
     final destination = await _pickDestination(entries, copy: true);
@@ -1340,6 +1375,269 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       return;
     }
     // Other file types have no built-in preview; keep the tap silent.
+  }
+}
+
+class _SelectionAction extends StatelessWidget {
+  const _SelectionAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.badgeCount = 0,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final int badgeCount;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final accent = destructive ? colors.error : themeAccent(context);
+    return Expanded(
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: accent,
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          minimumSize: const Size(0, 52),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (badgeCount > 0)
+              Badge.count(
+                count: badgeCount,
+                offset: const Offset(-6, -4),
+                child: Icon(icon, size: 20),
+              )
+            else
+              Icon(icon, size: 20),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ArchiveTaskSheet extends StatelessWidget {
+  const _ArchiveTaskSheet({required this.queue, required this.onEnterPassword});
+
+  final ArchiveQueue queue;
+  final Future<void> Function(ArchiveTask task) onEnterPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: queue,
+      builder: (context, _) {
+        final tasks = queue.tasks;
+        final finished = tasks.where(
+          (task) =>
+              task.status == ArchiveTaskStatus.done ||
+              task.status == ArchiveTaskStatus.failed ||
+              task.status == ArchiveTaskStatus.canceled,
+        );
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .7,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '归档任务',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (queue.activeCount > 0)
+                        TextButton(
+                          key: const Key('local-files-archive-cancel-all'),
+                          onPressed: queue.cancelAll,
+                          child: const Text('全部取消'),
+                        ),
+                      if (finished.isNotEmpty)
+                        TextButton(
+                          key: const Key('local-files-archive-clear-finished'),
+                          onPressed: queue.clearFinished,
+                          child: const Text('清除已完成'),
+                        ),
+                    ],
+                  ),
+                ),
+                if (tasks.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('没有归档任务', textAlign: TextAlign.center),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: tasks.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        color: border(context).withValues(alpha: .6),
+                      ),
+                      itemBuilder: (context, index) =>
+                          _buildTaskTile(context, tasks[index]),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTaskTile(BuildContext context, ArchiveTask task) {
+    final colors = Theme.of(context).colorScheme;
+    final subtitle = switch (task.status) {
+      ArchiveTaskStatus.queued => '等待${task.actionLabel}',
+      ArchiveTaskStatus.running => task.progressLabel,
+      ArchiveTaskStatus.done =>
+        task.kind == ArchiveTaskKind.extract
+            ? '已解压到 ${p.basename(task.resultPath ?? '')}'
+            : '已压缩为 ${p.basename(task.resultPath ?? '')}',
+      ArchiveTaskStatus.failed => task.error ?? '操作失败',
+      ArchiveTaskStatus.canceled => '已取消',
+      ArchiveTaskStatus.needsPassword =>
+        task.error == null ? '需要密码' : '需要密码：${task.error}',
+    };
+    final actions = <Widget>[
+      if (task.status == ArchiveTaskStatus.queued ||
+          task.status == ArchiveTaskStatus.running)
+        TextButton(
+          key: ValueKey('local-files-archive-task-cancel-${task.id}'),
+          onPressed: () => queue.cancel(task.id),
+          child: const Text('取消'),
+        ),
+      if (task.status == ArchiveTaskStatus.needsPassword)
+        FilledButton.tonal(
+          key: ValueKey('local-files-archive-task-password-${task.id}'),
+          onPressed: () => onEnterPassword(task),
+          child: const Text('输入密码'),
+        ),
+      if (task.status == ArchiveTaskStatus.failed ||
+          task.status == ArchiveTaskStatus.canceled)
+        TextButton(
+          key: ValueKey('local-files-archive-task-retry-${task.id}'),
+          onPressed: () => queue.retry(task.id),
+          child: const Text('重试'),
+        ),
+      if (task.status == ArchiveTaskStatus.failed ||
+          task.status == ArchiveTaskStatus.canceled ||
+          task.status == ArchiveTaskStatus.done)
+        TextButton(
+          key: ValueKey('local-files-archive-task-remove-${task.id}'),
+          onPressed: () => queue.remove(task.id),
+          child: const Text('移除'),
+        ),
+    ];
+    return Padding(
+      key: ValueKey('local-files-archive-task-${task.id}'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              task.kind == ArchiveTaskKind.extract
+                  ? CupertinoIcons.arrow_up_doc
+                  : CupertinoIcons.archivebox,
+              size: 20,
+              color: themeAccent(context),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  task.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: task.status == ArchiveTaskStatus.failed
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
+                if (task.status == ArchiveTaskStatus.running) ...[
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(
+                    key: ValueKey(
+                      'local-files-archive-task-progress-${task.id}',
+                    ),
+                    value: task.fraction,
+                    minHeight: 3,
+                  ),
+                  if (task.currentName.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      task.currentName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          ...actions,
+        ],
+      ),
+    );
   }
 }
 

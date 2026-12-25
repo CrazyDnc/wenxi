@@ -1578,22 +1578,18 @@ class _DownloadsPageState extends State<DownloadsPage>
     if (!await _checkOpen(task) || !mounted) return;
     final path = task.savedPath;
     if (path == null) return;
-    final view = await showDialog<String>(
+    final queued = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => ArchiveExtractDialog(
         archivePath: path,
         parentDirectory: p.dirname(path),
         folderName: archiveFolderNameFromPath(path),
-        freeBytes: widget.services.files.freeBytes,
-        onReveal: Platform.isMacOS
-            ? (directory) =>
-                  revealDesktopFile(directory, widget.services.windows)
-            : null,
+        queue: widget.services.archives,
       ),
     );
-    if (!mounted || view == null) return;
-    widget.services.requestLocalFiles(view);
+    if (!mounted || queued != true) return;
+    message(context, '已加入解压队列，可在「文件」页查看进度');
   }
 
   Future<void> _share(DownloadTask task) async {

@@ -30,6 +30,8 @@ class AppPopupMenuButton<T> extends StatelessWidget {
     required this.actions,
     required this.onSelected,
     this.label,
+    this.menuConstraints,
+    this.compact = false,
   });
 
   final String tooltip;
@@ -37,6 +39,12 @@ class AppPopupMenuButton<T> extends StatelessWidget {
   final List<AppMenuAction<T>> actions;
   final ValueChanged<T> onSelected;
   final String? label;
+
+  /// Per-menu width overrides. Defaults keep the shared 224–320 width.
+  final BoxConstraints? menuConstraints;
+
+  /// Tighter paddings and icons for dense row action menus.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -56,8 +64,9 @@ class AppPopupMenuButton<T> extends StatelessWidget {
         side: BorderSide(color: border(context).withValues(alpha: .7)),
       ),
       clipBehavior: Clip.antiAlias,
-      constraints: const BoxConstraints(minWidth: 224, maxWidth: 320),
-      menuPadding: const EdgeInsets.all(6),
+      constraints:
+          menuConstraints ?? const BoxConstraints(minWidth: 224, maxWidth: 320),
+      menuPadding: EdgeInsets.all(compact ? 4 : 6),
       icon: label != null
           ? null
           : Container(
@@ -103,9 +112,9 @@ class AppPopupMenuButton<T> extends StatelessWidget {
             child: Semantics(
               selected: action.selected ? true : null,
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 8 : 12,
+                  vertical: compact ? 7 : 9,
                 ),
                 decoration: BoxDecoration(
                   color: action.selected
@@ -116,26 +125,26 @@ class AppPopupMenuButton<T> extends StatelessWidget {
                 child: Row(
                   children: [
                     Container(
-                      width: 30,
-                      height: 30,
+                      width: compact ? 26 : 30,
+                      height: compact ? 26 : 30,
                       decoration: BoxDecoration(
                         color: themeAccent(
                           context,
                         ).withValues(alpha: dark ? .14 : .08),
-                        borderRadius: BorderRadius.circular(9),
+                        borderRadius: BorderRadius.circular(compact ? 8 : 9),
                       ),
                       child: Icon(
                         action.icon,
                         color: themeAccent(context),
-                        size: 18,
+                        size: compact ? 16 : 18,
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    SizedBox(width: compact ? 8 : 12),
                     Expanded(
                       child: Text(
                         action.label,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: compact ? 13 : 14,
                           fontWeight: action.selected
                               ? FontWeight.w600
                               : FontWeight.w500,

@@ -705,3 +705,51 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `51be25cab680832be427b59a95f29d1427e0332947062e64cc82090e865a6627`，同样含三个批量
   操作的标记。Sideloadly installations id 23：22:29:00 创建、22:29:06 完成，`last_error`
   空、`failures_count=0`。手机端界面仍待确认。
+
+### 2026-12-26：解压/压缩排队、手机多选一行、行菜单复制与紧凑宽度
+
+- 入口调整（`lib/ui/local_files_page.dart`）：
+  - 多选底栏从 `Wrap` 改为固定一行六等分 **移动 / 复制 / 重命名 / 压缩 / 解压 / 删除**；
+    图标在上、11px 文字在下（`FittedBox` 不折行），最小高度 52。删除去掉整块粉底，只用
+    `error` 色 + 图标角标数量；「解压」仅在选中项里有受支持压缩包时可点。320pt 宽下六项仍
+    同一 y 坐标、均在屏内。
+  - 行尾「…」菜单新增「复制到…」（单项复制复用 `_copyEntries`，不进入选择态），归档仍显示
+    「解压」；本地文件的行菜单走新的紧凑参数（min 168 / max 224、内边距和图标更小）。
+    `AppPopupMenuButton` 增加可选 `menuConstraints` / `compact`，全局默认 224–320 不变。
+  - 顶部工具栏新增「归档任务」时钟按钮（带活动数角标），打开任务清单；有活动任务时底部
+    队列条替代原来的单任务进度条（当前文件名/进度/等待数与需要密码数、取消当前任务、展开清单）。
+    多选态隐藏队列条让位给选择栏，任务继续跑。
+- 新 `lib/archive/archive_queue.dart`：`ArchiveQueue` 挂在 `AppServices.archives`（App 关闭时
+  `close()` 取消并等 worker 清理）。**FIFO、同一时刻只跑一个任务**，`ArchiveExtraction` /
+  `ArchiveCompression` 的 staging、` (2)` 命名、取消不变。状态
+  `queued → running → done | failed | canceled`，另有 `needsPassword`（跳过它执行后面的任务，
+  用户输密码后回队尾）。一个失败不阻塞后续；可重试（回队尾并重新预检），可取消运行中/排队中/
+  需要密码，可移除终态任务与“清除已完成”。密码只存任务对象内存，终态/取消/重试清掉。
+- 预检在任务真正开始时做：解压 `inspectArchive` 后检查 `freeBytes(parent) >= 展开大小 + 16MB`；
+  目标名/重名冲突也在开始时才算（串行下连续两个同名解压得到 `a`、`a (2)`）。加密包由队列
+  置 `needsPassword`，文件页监听队列自动弹原密码框（错误重试）；密码提示只在文件页 active
+  时自动弹，其它页面回到文件页或从任务清单「输入密码」进入。
+- 入队入口：行菜单解压/压缩各入队一个；多选底部「压缩」只选一次 ZIP/DZIP，随后每个选中项一个
+  任务；多选「解压」只为受支持压缩包入队，普通项跳过并提示数量。入队后提示「已加入…队列」，
+  不再出现“正在…请稍候”。解压/压缩完成仍刷新当前目录并提示，失败/取消走任务清单。
+- `ArchiveExtractDialog`（下载页「解压…」）改为只做格式摘要/密码确认 → `queue.addExtract` →
+  关窗；旧弹窗内的进度/完成/「查看文件」「打开所在文件夹」流程移除，进度统一看归档任务清单。
+- 修正队列竞态：取消运行中任务后立刻重试时，旧 worker 迟到的取消异常不能把已回到 `queued`
+  的任务再改回 `canceled`；只有仍为 `running` 的同一轮才写终态（新增回归用例）。
+- 文档：`docs/LOCAL-FILES-TAB.md` 同步菜单、六项选择栏、队列条、队列语义与提取弹窗的变化。
+- 验证（Linux 容器 Flutter 3.41.4 / Dart 3.11.1，本机 macOS 12 仍无法运行 Flutter）：
+  `test/archive_queue_test.dart` 11 项（FIFO/单并发/密码跳过/取消/失败隔离/重试/同名冲突/
+  真实 zip+dzip 解压压缩/加密重试/取消后即时重试竞态）；
+  `test/local_files_archive_queue_ui_test.dart` 5 项（320pt 一行六项与解压禁用态、批量压缩、
+  批量解压跳过非压缩包、菜单复制与紧凑约束、队列条与任务清单清除）；
+  `test/archive_extract_dialog_test.dart` 2 项与 `test/local_files_archive_actions_test.dart`
+  5 项；`local_files_page_test.dart` 5 项、`local_files_operations_widget_test.dart` 7 项也通过。
+  `dart analyze` 上述改动无问题。本轮未重新出包/安装，未做真机手工走查。
+- 额外尝试 `tool/verify.py full`：容器环境变慢，跑到约 2478 项时已出现约 50 个失败，
+  集中在未改动的 `player_widget_test`（22）、`state_key_android_test`（6）、
+  `storage_auth_test` / `state_key_recovery_test` 等，失败类型多为 30 秒测试超时；
+  为免占用容器中途停止，**full 未通过、不能算作本轮证据**。随后把上述未改动的
+  `archive_extractor_test.dart` / `archive_reader_test.dart` 单独重跑也出现过 PBKDF2
+  用例 30 秒超时；本轮改动覆盖的测试文件在最近一次并发 2 的 targeted 运行里均通过
+  （93 项通过、唯一超时项属于未改动的 archive_extractor_test）。慢机/超时问题另记，
+  不是本次改动的失败。

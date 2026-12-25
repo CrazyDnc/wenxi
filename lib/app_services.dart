@@ -39,6 +39,7 @@ import 'data/providers/tianyi.dart';
 import 'data/providers/xunlei.dart';
 import 'data/providers/guangya.dart';
 import 'data/providers/aliyun.dart';
+import 'archive/archive_queue.dart';
 import 'data/legacy_import.dart';
 import 'data/state_store.dart';
 import 'domain/auth.dart';
@@ -452,6 +453,7 @@ class AppServices extends ChangeNotifier {
       appearance: (dark) =>
           settings.themePalette.colors(dark).overlay(settings.glassStyle),
     );
+    archives = ArchiveQueue(freeBytes: files.freeBytes);
     control.addListener(_controlChanged);
   }
   final StateStore store;
@@ -482,6 +484,7 @@ class AppServices extends ChangeNotifier {
   late final UploadManager uploads;
   late final RapidTransferManager rapidTransfers;
   late final LanService lan;
+  late final ArchiveQueue archives;
   late final TransferActivity transferActivity;
   late final NavigationTransfers navigationTransfers;
   final transferTab = ValueNotifier<int>(0);
@@ -1271,6 +1274,7 @@ class AppServices extends ChangeNotifier {
     await announcements.close();
     navigationTransfers.dispose();
     await lan.close();
+    await archives.close();
     await uploads.close();
     await downloads.close();
     final dav = cloud.connector(CloudPlatform.webdav);
