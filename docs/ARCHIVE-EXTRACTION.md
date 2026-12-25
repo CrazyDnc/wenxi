@@ -753,3 +753,25 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   用例 30 秒超时；本轮改动覆盖的测试文件在最近一次并发 2 的 targeted 运行里均通过
   （93 项通过、唯一超时项属于未改动的 archive_extractor_test）。慢机/超时问题另记，
   不是本次改动的失败。
+
+### 2026-12-26：排队/单行选择栏改动的双端出包与安装（`e59a80e`）
+
+- 提交 `e59a80e` 推到 `CrazyDnc/wenxi` 分支 `codex/archive-direct-20261225`；两个
+  `workflow_dispatch` 都用 `official=false`，macOS 用 `architecture=x64`。
+- **macOS x64**：run 51833435850 一次全绿。artifact `macos-x64-test` id 17868047563，
+  99,034,556 字节；DMG SHA-256
+  `800791af5204a12582bd6b7e8791793b8d950d6ce517705f84de7c856b6e5d2d`、ZIP
+  `ceed0bb0db0585966d4637562b4df8dce4957449582efe0704d6936f22ca27b1`，均与包内
+  `SHA256SUMS.txt` 一致；`hdiutil verify`、`unzip -t` 通过。备份上一版到
+  `.local/macos-backups/文析助手-2.6.0-before-archive-queue-20261226.app`；新
+  App.framework SHA 前缀 `8e5a376d…`（上一版 `6681697c…`），含
+  `local-files-archive-tasks` / `local-files-archive-task-password-` /
+  `local-files-archive-cancel-all` / `local-files-archive-clear-finished` 标记。
+  `codesign --verify --deep --strict` 通过；已启动 PID 27452（2.6.0+260，x86_64）。
+- **iOS arm64**：run 51833439412 步骤 1–10 成功；步骤 11 模拟器冒烟仍失败（不影响
+  已上传的 device IPA，仍未取得模拟器冒烟通过结论）。artifact `ios-arm64-unsigned-test`
+  id 17867357578，40,411,706 字节；IPA 40,411,005 字节，SHA-256
+  `1f2977d54a0921853f05a8107a2c9072612f7af4abc46975565f6e83dcfb2347`，与
+  `SHA256SUMS.txt` 一致；含上述四个队列标记。Sideloadly installations id 24
+  （ipa_id 22）：03:23:22 创建、03:23:55 完成，`last_error` 空、`failures_count=0`。
+  手机端界面仍待用户确认。
