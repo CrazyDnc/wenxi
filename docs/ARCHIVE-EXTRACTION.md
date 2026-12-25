@@ -592,3 +592,28 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   本机 macOS 12 无法运行 Dart 3.11 的 macOS 14 最低版本检查，所以测试在 Linux 容器执行；
   Windows golden 字体截图、四端真机手工走查仍未完成。选择输入法、触屏双击和真实文件管理器的
   交互需要在目标设备上另验。
+
+### 2026-12-25：上述改动的 macOS / iPhone 构建与安装
+
+- 提交 `af0e1d0` 推到 `CrazyDnc/wenxi` 分支 `codex/archive-direct-20261225`；两个
+  `workflow_dispatch` 都用了 `official=false`（公共配置），提交前 `check_public_files --staged`
+  通过。
+- **macOS x64**：run 51716704489（macos-15-intel）成功；artifact `macos-x64-test`
+  id 17822454416，98,912,812 字节。DMG SHA-256
+  `bc76ed6b7273d920d76ba5758d75daeb586ffb28bc79bc5504f04c72e15fdf94`，
+  ZIP `b3d2bb346bf972cdad5d7953612e2a598d65389244c494e6404e175e73ab4ad1`，
+  均与包内 `SHA256SUMS.txt` 一致；`hdiutil verify`、`unzip -t` 通过。已备份旧 App 到
+  `.local/macos-backups/文析助手-2.6.0-before-archive-direct-20261225.app`，并把新
+  `文析助手.app` 安装到 `/Applications`：2.6.0+260、x86_64、ad hoc 临时签名，
+  `codesign --verify --deep --strict` 通过。新旧 App 的 `App.framework/App` 对比：
+  旧包没有、新包有 `local-files-compress-confirm` 标记；已启动，PID 14169。
+- **iOS arm64**：run 51716709116 的步骤 1–10 成功；artifact `ios-arm64-unsigned-test`
+  id 17822640282，40,388,454 字节，IPA 40,387,753 字节，SHA-256
+  `2336236fe8233c884b0a2282dbf3e8a3087d6591fb7c71add6c889b7a01f0f19`，与
+  `SHA256SUMS.txt` 一致；App 为 arm64、`com.asterlink.app`、2.6.0+260，含新压缩标记。
+  步骤 11「Test iPhone and iPad startup…」在模拟器安装阶段失败（`App installation failed`
+  + `Failed to find matching arch for input file … Runner.app/Runner`），因此后续分析步骤
+  被跳过；device IPA 在此之前已上传，本次没有拿到模拟器冒烟通过的结论。
+- 把 IPA 交给 Sideloadly 后，installations 新记录 id 20：12:10:36 创建、12:11:41 完成，
+  `last_error` 为空、`failures_count=0`，最终 bundle `com.asterlink.app.EPEU3XJ352`
+  （与上一版安装一致），设备名 `chinanet`。手机端实际界面仍待确认。
