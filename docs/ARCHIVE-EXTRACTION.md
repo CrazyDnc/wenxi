@@ -652,4 +652,20 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 测试：新增 `test/fixtures/archive/zipcrypto-{deflate,stored}-pass123.zip`（系统 `zip -P`
   生成）与 5 个用例（deflate/stored 正确密码、错密码、无密码、密码圆回+头校验），并把原
   「拒绝 ZipCrypto」用例改为「接受并要密码」。相关套件合计 **59 项通过**，`dart analyze` 无问题。
-- 写侧（压缩）仍只生成不加密 ZIP/DZIP；如需加密打包另做。本改动尚未重新出包/安装。
+- 写侧（压缩）仍只生成不加密 ZIP/DZIP；如需加密打包另做。双端出包与安装见下一节。
+
+### 2026-12-25：ZipCrypto 改动的双端出包与安装（`d86db99`）
+
+- **macOS x64**：run 51751725846 一次全绿。artifact `macos-x64-test` id 17836870455，
+  98,943,341 字节；DMG SHA-256
+  `4565b3dccdf866e2b8f21ab5aad9caca53caa708cc0fa8d1bef270dd4dc595d1`、ZIP
+  `b190bddbef1cb9db838821c9e134544337def2cd4d10472aaca09b2ece4c6ffb`，与清单一致。
+  下载改用 aria2c（16 连接，约 433KiB/s）。备份上一版到
+  `.local/macos-backups/文析助手-2.6.0-before-zipcrypto-20261225.app`；新 App.framework SHA
+  前缀 `f93d85de…`（上一版 `36c00fe7…`），`codesign --verify --deep --strict` 通过，
+  已启动 PID 22109。
+- **iOS arm64**：run 51751731232 步骤 1–10 成功（步骤 11 模拟器架构不匹配仍失败，不影响
+  device IPA）。artifact id 17835134602，40,396,837 字节；IPA 40,396,136 字节，SHA-256
+  `20af18d7222f2e86bf6356cb02acd1c060876731b2e2a4d9fcd9024ab7a88e55`。
+  Sideloadly installations id 22：16:35:32 创建、16:36:05 完成，`last_error` 空、
+  `failures_count=0`，bundle 同前。手机端界面仍待确认。
