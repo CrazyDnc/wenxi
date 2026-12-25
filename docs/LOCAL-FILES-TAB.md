@@ -78,7 +78,7 @@
 
 | 格式 | 入口名称 | 说明 |
 | --- | --- | --- |
-| ZIP | `.zip` | 现有读取器，Stored / Deflate，支持 WinZip AES；拒绝 Zip64 与 ZipCrypto |
+| ZIP | `.zip` | 现有读取器，Stored / Deflate；支持 WinZip AES 与传统 ZipCrypto 两种密码；拒绝 Zip64 |
 | DZIP | `.dzip` | 现有读取器，共享 ZIP 解析与密码逻辑 |
 | TAR | `.tar` | 新增 tar 读取器：ustar/PAX/GNU 长文件名，目录；符号链接/硬链接跳过 |
 | TAR.GZ / TGZ | `.tar.gz`、`.tgz` | 先流式解压为临时 tar，再复用 tar 读取器；关闭/失败/取消时删除临时文件 |
@@ -93,7 +93,8 @@
 - 成功时先在隐藏的 staging 目录中解压（带 `.asterlink-archive-*` 名字），全部成功后再改名为目标
   文件夹；同名自动生成 ` (2)` 等编号；失败或取消清理 staging，不留半成品。
 - 归档条目路径走统一守卫，跳过绝对路径、`..` 穿越等不安全名字；不会写到目标目录外。
-- **不支持的格式**：7z（暂不做）、rar、iso、单文件 `.gz`、分卷归档；ZIP64、ZipCrypto 也明确拒绝。
+- **不支持的格式**：7z（暂不做）、rar、iso、单文件 `.gz`、分卷归档；ZIP64 也明确拒绝。
+  ZipCrypto 与 WinZip AES 密码包都可解压（弹密码框）。
   tar.gz 解压需要约等于解压后 tar 大小的临时磁盘空间。
 
 ## 归档压缩
@@ -143,6 +144,7 @@
   构建与文件结构检查，都尚未在该平台的真机上完整走查 UI 操作。
 - Android 连接着的 MI 4LTE 为 API 23 / armeabi-v7a，而应用 minSdk 24 且 APK 仅 arm64-v8a，无法安装。
 - Windows 当前交付是可运行的 x64 测试目录，未生成安装器；本机没有 Windows 环境，未实际启动。
-- ZIP 加密只支持 WinZip AES（例如 dzip 场景）；zip 自带的传统 ZipCrypto 会明确拒绝。
+- ZIP 密码支持 WinZip AES 与传统 ZipCrypto（`zip -e`/`-P` 产物）两种，均弹密码框、输错可重试；
+  压缩（写）侧仍只生成不加密的 ZIP/DZIP，加密打包未实现。
 - 本次快捷解压与压缩的单元/控件测试已在 Linux Flutter 3.41.4 容器通过；四端真机上的双击、
   长按、格式选择与进度条体验仍需人工走查。Windows 字体的截图 golden 未在本机重新生成。

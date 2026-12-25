@@ -7,6 +7,7 @@ import 'package:asterlink/archive/archive_errors.dart';
 import 'package:asterlink/archive/archive_format.dart';
 import 'package:asterlink/archive/archive_reader.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:asterlink/archive/zip_crypto.dart';
 
 import 'archive_test_support.dart';
 
@@ -121,6 +122,96 @@ void main() {
     );
   });
 
+  test('reads a ZipCrypto deflate archive with the right password', () async {
+    final reader = await ArchiveReader.open(
+      'test/fixtures/archive/zipcrypto-deflate-pass123.zip',
+    );
+    addTearDown(reader.close);
+    expect(reader.format, ArchiveFormat.zip);
+    expect(reader.entries, hasLength(2));
+    for (final entry in reader.entries) {
+      expect(entry.isEncrypted, isTrue);
+      expect(entry.encryption, ArchiveEncryption.zipCrypto);
+    }
+    final a = reader.entries.firstWhere((e) => e.name == 'a.txt');
+    final b = reader.entries.firstWhere((e) => e.name == 'nested/b.txt');
+    expect(a.method, 8);
+    expect(b.method, 0);
+    expect(
+      await reader.readEntryBytes(a, password: 'pass123'),
+      utf8.encode('alpha beta gamma delta ' * 200),
+    );
+    expect(
+      await reader.readEntryBytes(b, password: 'pass123'),
+      utf8.encode('beta'),
+    );
+    await reader.verifyPassword('pass123');
+  });
+
+  test('reads a ZipCrypto stored archive', () async {
+    final reader = await ArchiveReader.open(
+      'test/fixtures/archive/zipcrypto-stored-pass123.zip',
+    );
+    addTearDown(reader.close);
+    final entry = reader.entries.single;
+    expect(entry.encryption, ArchiveEncryption.zipCrypto);
+    expect(entry.method, 0);
+    expect(
+      await reader.readEntryBytes(entry, password: 'pass123'),
+      utf8.encode('stored'),
+    );
+  });
+
+  test('rejects a wrong ZipCrypto password', () async {
+    final reader = await ArchiveReader.open(
+      'test/fixtures/archive/zipcrypto-deflate-pass123.zip',
+    );
+    addTearDown(reader.close);
+    await expectLater(
+      reader.verifyPassword('wrong'),
+      throwsA(isA<ArchivePasswordException>()),
+    );
+    await expectLater(
+      reader.readEntryBytes(reader.entries.first, password: 'wrong'),
+      throwsA(isA<ArchivePasswordException>()),
+    );
+  });
+
+  test('needs a password for a ZipCrypto archive', () async {
+    final reader = await ArchiveReader.open(
+      'test/fixtures/archive/zipcrypto-deflate-pass123.zip',
+    );
+    addTearDown(reader.close);
+    await expectLater(
+      reader.readEntryBytes(reader.entries.first),
+      throwsA(isA<ArchivePasswordException>()),
+    );
+  });
+
+  test('ZipCrypto cipher round-trips and checks the header byte', () {
+    const password = 'pass123';
+    const checkByte = 0xab;
+    final plainHeader = <int>[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, checkByte];
+    final enc = ZipCryptoCipher(utf8.encode(password));
+    final cipherHeader = [for (final b in plainHeader) enc.encryptByte(b)];
+    final dec = ZipCryptoCipher(utf8.encode(password));
+    expect(dec.checkHeader(cipherHeader, checkByte), isTrue);
+    final bad = ZipCryptoCipher(utf8.encode('other'));
+    expect(bad.checkHeader(cipherHeader, checkByte), isFalse);
+
+    final payload = utf8.encode('the quick brown fox');
+    final enc2 = ZipCryptoCipher(utf8.encode(password));
+    // Continue after the header so keys match a real stream.
+    for (final b in plainHeader) {
+      enc2.encryptByte(b);
+    }
+    final cipher = [for (final b in payload) enc2.encryptByte(b)];
+    final dec2 = ZipCryptoCipher(utf8.encode(password));
+    dec2.checkHeader(cipherHeader, checkByte);
+    final plain = [for (final b in cipher) dec2.decryptByte(b)];
+    expect(plain, payload);
+  });
+
   test('reads an unencrypted dzip built from a ZIP', () async {
     final zip = testZipBytes([
       ('a.txt', utf8.encode('alpha')),
@@ -221,15 +312,23 @@ void main() {
     );
   });
 
-  test('rejects traditional ZipCrypto entries with a clear error', () async {
-    final zip = testZipBytes([('a.txt', utf8.encode('alpha'))]);
-    final offset = _centralOffset(zip, 'a.txt');
-    zip[offset + 8] |= 1;
-    await expectLater(
-      ArchiveReader.open(await write('zipcrypto.zip', zip)),
-      throwsA(isA<ArchiveUnsupportedException>()),
-    );
-  });
+  test(
+    'accepts traditional ZipCrypto entries and asks for a password',
+    () async {
+      final zip = testZipBytes([('a.txt', utf8.encode('alpha'))]);
+      final offset = _centralOffset(zip, 'a.txt');
+      zip[offset + 8] |= 1;
+      final reader = await ArchiveReader.open(
+        await write('zipcrypto.zip', zip),
+      );
+      addTearDown(reader.close);
+      expect(reader.entries.single.encryption, ArchiveEncryption.zipCrypto);
+      await expectLater(
+        reader.readEntryBytes(reader.entries.single),
+        throwsA(isA<ArchivePasswordException>()),
+      );
+    },
+  );
 
   test('rejects unsupported compression methods', () async {
     final zip = testZipBytes([('a.txt', utf8.encode('alpha'))]);

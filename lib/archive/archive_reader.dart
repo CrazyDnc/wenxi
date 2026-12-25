@@ -12,6 +12,7 @@ import 'archive_entry.dart';
 import 'archive_errors.dart';
 import 'archive_format.dart';
 import 'dzip_crypto.dart';
+import 'zip_crypto.dart';
 
 /// Reads local ZIP and dzip archives without loading their payload into memory.
 ///
@@ -24,7 +25,8 @@ import 'dzip_crypto.dart';
 /// Scope (kept deliberately narrow for the first iOS/macOS release):
 ///   * methods 0 (stored) and 8 (deflate only, raw);
 ///   * WinZip AES entries (method 99 + 0x9901 extra field);
-///   * no ZipCrypto, Zip64, multi-volume archives or other methods.
+///   * traditional ZipCrypto entries (read-only, password prompt);
+///   * no Zip64, multi-volume archives or other methods.
 ///
 /// Entry streams are sequential: do not consume two [openEntry] streams at the
 /// same time on one reader (they share the random-access file handle).
@@ -227,9 +229,7 @@ class ArchiveReader implements ArchiveContents {
         }
         encryption = ArchiveEncryption.winZipAes;
       } else {
-        throw const ArchiveUnsupportedException(
-          '暂不支持传统 ZIP 加密（ZipCrypto），请用其他工具解开后再试',
-        );
+        encryption = ArchiveEncryption.zipCrypto;
       }
       final effectiveMethod = encryption == ArchiveEncryption.winZipAes
           ? aes!.method
@@ -281,6 +281,8 @@ class ArchiveReader implements ArchiveContents {
     Stream<List<int>> compressed;
     if (!entry.isEncrypted) {
       compressed = _readRange(dataOffset, entry.compressedSize);
+    } else if (entry.encryption == ArchiveEncryption.zipCrypto) {
+      compressed = _zipCryptoStream(entry, dataOffset, password);
     } else {
       final effective = await _resolvePassword(entry, password, dataOffset);
       compressed = _decryptStream(entry, dataOffset, effective);
@@ -316,7 +318,64 @@ class ArchiveReader implements ArchiveContents {
     final first = entries.where((entry) => entry.isEncrypted).firstOrNull;
     if (first == null) return;
     final dataOffset = await _dataOffsetOf(first);
+    if (first.encryption == ArchiveEncryption.zipCrypto) {
+      if (!await _zipCryptoPasswordOk(first, password, dataOffset)) {
+        throw const ArchivePasswordException('密码不正确');
+      }
+      return;
+    }
     await _resolvePassword(first, password, dataOffset);
+  }
+
+  /// The header check byte: high byte of the CRC-32, or of the DOS mod time when
+  /// the data-descriptor flag (bit 3) is set.
+  Future<int> _zipCryptoCheckByte(ArchiveEntry entry) async {
+    if ((entry.flags & 8) == 0) return (entry.crc32 >> 24) & 0xff;
+    final header = await _readExactly(_file, entry.localHeaderOffset, 30);
+    return (_u16(header, 10) >> 8) & 0xff;
+  }
+
+  Future<bool> _zipCryptoPasswordOk(
+    ArchiveEntry entry,
+    String? password,
+    int dataOffset,
+  ) async {
+    if (password == null || password.isEmpty) return false;
+    if (entry.compressedSize < 12) return false;
+    final header = await _readExactly(_file, dataOffset, 12);
+    final cipher = ZipCryptoCipher(utf8.encode(password));
+    return cipher.checkHeader(header, await _zipCryptoCheckByte(entry));
+  }
+
+  Stream<List<int>> _zipCryptoStream(
+    ArchiveEntry entry,
+    int dataOffset,
+    String? password,
+  ) async* {
+    if (password == null || password.isEmpty) {
+      throw const ArchivePasswordException('压缩包已加密，请输入密码');
+    }
+    if (entry.compressedSize < 12) {
+      throw const ArchiveCorruptedException('加密条目的长度无效');
+    }
+    final cipher = ZipCryptoCipher(utf8.encode(password));
+    final header = await _readExactly(_file, dataOffset, 12);
+    if (!cipher.checkHeader(header, await _zipCryptoCheckByte(entry))) {
+      throw const ArchivePasswordException('密码不正确');
+    }
+    // checkHeader consumed the 12-byte header; the same cipher instance now
+    // continues over the payload.
+    await for (final chunk in _readRange(
+      dataOffset + 12,
+      entry.compressedSize - 12,
+    )) {
+      final bytes = chunk as Uint8List;
+      final out = Uint8List(bytes.length);
+      for (var i = 0; i < bytes.length; i++) {
+        out[i] = cipher.decryptByte(bytes[i]);
+      }
+      yield out;
+    }
   }
 
   Stream<List<int>> _validate(

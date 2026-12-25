@@ -638,3 +638,18 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `66832bc8bb7fbad1277d7edfaa44009e9f62eb3d72d75d02d1469cc118111467`，含新压缩标记。
   Sideloadly installations id 21：13:26:48 创建、13:26:54 完成，`last_error` 空、
   `failures_count=0`，bundle 同前。手机端界面仍待确认。
+
+### 2026-12-25：ZIP 读取同时支持 ZipCrypto 与 WinZip AES
+
+- 需求：App 的 ZIP 解压要同时接受传统 ZipCrypto（`zip -e`/`-P`）与 WinZip AES 两种密码。
+  AES 原本已支持；本次补齐 ZipCrypto 读取。
+- 新增 `lib/archive/zip_crypto.dart`：传统 PKZIP 三密钥流密码（CRC32 更新键、
+  keystream 由 key2 派生），含 12 字节加密头校验（末字节等于 CRC 高字节，bit3 置位时
+  用 DOS 时间高字节）。
+- `archive_reader.dart`：中央目录不再对 ZipCrypto 抛「暂不支持」，改记
+  `ArchiveEncryption.zipCrypto`；`openEntry`/`verifyPassword` 增加 ZipCrypto 分支，
+  密码错误抛 `ArchivePasswordException` 供 UI 重试。UI 无需改动（加密即弹密码框）。
+- 测试：新增 `test/fixtures/archive/zipcrypto-{deflate,stored}-pass123.zip`（系统 `zip -P`
+  生成）与 5 个用例（deflate/stored 正确密码、错密码、无密码、密码圆回+头校验），并把原
+  「拒绝 ZipCrypto」用例改为「接受并要密码」。相关套件合计 **59 项通过**，`dart analyze` 无问题。
+- 写侧（压缩）仍只生成不加密 ZIP/DZIP；如需加密打包另做。本改动尚未重新出包/安装。
