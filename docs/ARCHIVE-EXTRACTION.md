@@ -617,3 +617,24 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 把 IPA 交给 Sideloadly 后，installations 新记录 id 20：12:10:36 创建、12:11:41 完成，
   `last_error` 为空、`failures_count=0`，最终 bundle `com.asterlink.app.EPEU3XJ352`
   （与上一版安装一致），设备名 `chinanet`。手机端实际界面仍待确认。
+
+### 2026-12-25：双击按内容嗅探归档的跟进构建与安装（`8dda37b`）
+
+- 需求补充：双击文件不再只看后缀，而是先 `detectArchiveFormat` 嗅探文件头，命中受支持归档
+  才解压，否则走正常预览/播放。提交 `8dda37b` 推到同一分支；新增
+  `local_files_archive_actions_test.dart` 的「unknown suffix」用例，相关套件合计 54 项通过。
+- **macOS x64**：run 51726003096 前两次 attempt 分别被无关用例绊倒（attempt 1 的 Go
+  `TestBaiduPublicConnectionsPreserveCheckpoint` 网络抖动、attempt 2 的
+  `cloud_drop_upload_test` 拖拽控件偶发失败），attempt 3 全绿。artifact `macos-x64-test`
+  id 17830230952，98,950,320 字节；DMG SHA-256
+  `115e9bc7e5cbb7760e377c86b0652deb41d071b58ba1a0bce51b1f8e8b739029`、ZIP
+  `e4f939da4ff6dee9f93af54e39081e1d11a681c85ec965f925fed1e44eb0cb23`，与清单一致。
+  备份上一版到 `.local/macos-backups/文析助手-2.6.0-before-doubleclick-sniff-20261225.app`，
+  新 App 的 `App.framework/App` SHA 前缀 `36c00fe7…`（与已装的 `12b992da…` 不同），
+  `codesign --verify --deep --strict` 通过，已启动 PID 18347。
+- **iOS arm64**：run 51726006680 步骤 1–10 成功（步骤 11 模拟器安装仍因架构不匹配失败，
+  与上一轮相同，不影响 device IPA）。artifact id 17825568512，40,388,228 字节；IPA
+  40,387,527 字节，SHA-256
+  `66832bc8bb7fbad1277d7edfaa44009e9f62eb3d72d75d02d1469cc118111467`，含新压缩标记。
+  Sideloadly installations id 21：13:26:48 创建、13:26:54 完成，`last_error` 空、
+  `failures_count=0`，bundle 同前。手机端界面仍待确认。
