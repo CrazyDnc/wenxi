@@ -578,7 +578,7 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 
 ### 2026-12-25：文件 tab 直接解压与 ZIP/DZIP 压缩
 
-- 文件 tab 的双击归档和行尾「解压」不再打开 `ArchiveExtractDialog`：检查归档头后直接运行，
+- 文件 tab 双击文件时先嗅探归档头（不依赖后缀，命中受支持归档才解压）和行尾「解压」不再打开 `ArchiveExtractDialog`：检查归档头后直接运行，
   有密码时只弹密码框；底部显示非阻塞进度与取消。成功刷新当前目录并提示，没有完成页、
   「查看文件」或自动跳转。传输（下载）列表的「解压…」仍保留原弹窗。
 - 新增 `archive_preview.dart`，解压弹窗和文件页共用归档头摘要；新增 `archive_compressor.dart`，
@@ -587,7 +587,7 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
 - 压缩先写同目录 `.asterlink-compress-*.part`，成功后改名；同名自动 ` (2)`；失败/取消清理临时文件。
   格式弹窗提供 ZIP（默认）与 DZIP，本轮不生成加密包。ZIP/DZIP 的数据描述符也使用对应格式签名。
 - 验证（Linux 容器，Flutter 3.41.4 / Dart 3.11.1）：`archive_compressor_test.dart` 8 项、
-  `local_files_archive_actions_test.dart` 4 项；归档与文件相关测试文件合计 53 项通过；
+  `local_files_archive_actions_test.dart` 5 项；归档与文件相关测试文件合计 54 项通过；
   `download_selection_test.dart` 的文件夹选择用例通过。`dart analyze` 无问题。
   本机 macOS 12 无法运行 Dart 3.11 的 macOS 14 最低版本检查，所以测试在 Linux 容器执行；
   Windows golden 字体截图、四端真机手工走查仍未完成。选择输入法、触屏双击和真实文件管理器的

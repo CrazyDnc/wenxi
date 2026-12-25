@@ -582,8 +582,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       key: ValueKey('local-file-${entry.name}'),
       onTap: () =>
           _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
-      onDoubleTap: !_selectionMode && canExtract
-          ? () => unawaited(_extract(entry))
+      onDoubleTap: !_selectionMode && !entry.isDirectory
+          ? () => unawaited(_doubleTapFile(entry))
           : null,
       onLongPress: () {
         if (_selectionMode) return;
@@ -1114,6 +1114,21 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       return;
     }
     await _openFile(entry);
+  }
+
+  Future<void> _doubleTapFile(_LocalFile entry) async {
+    ArchiveFormat? detected;
+    try {
+      detected = await detectArchiveFormat(entry.path);
+    } catch (_) {
+      // Let the normal open path explain an unreadable file.
+    }
+    if (!mounted) return;
+    if (detected != null || isSupportedArchiveName(entry.name)) {
+      await _extract(entry);
+      return;
+    }
+    await _activate(entry);
   }
 
   Future<void> _openFile(_LocalFile entry) async {

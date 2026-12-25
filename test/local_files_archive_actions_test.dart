@@ -88,6 +88,55 @@ void main() {
   );
 
   testWidgets(
+    'double-tapping uses the archive content even with an unknown suffix',
+    (tester) async {
+      final fixture = await BrowserUiFixture.create();
+      try {
+        final saved = await tester.runAsync(() => _savedDirectory(fixture));
+        await tester.runAsync(() async {
+          await File(p.join(saved!.path, 'hidden.dat')).writeAsBytes(
+            testZipBytes([('a.txt', utf8.encode('alpha'))]),
+            flush: true,
+          );
+        });
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+        );
+        await _waitFor(
+          tester,
+          () => find.text('hidden.dat').evaluate().isNotEmpty,
+        );
+
+        final row = find.byKey(const ValueKey('local-file-hidden.dat'));
+        await tester.tap(row);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(row);
+        await tester.pump(const Duration(milliseconds: 400));
+        await _waitFor(
+          tester,
+          () => find
+              .byKey(const ValueKey('local-file-hidden'))
+              .evaluate()
+              .isNotEmpty,
+        );
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(ArchiveExtractDialog), findsNothing);
+        expect(find.text('暂不支持预览此类型的文件，可使用分享'), findsNothing);
+        expect(
+          await tester.runAsync(
+            () => File(p.join(saved!.path, 'hidden', 'a.txt')).readAsString(),
+          ),
+          'alpha',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await fixture.close();
+      }
+    },
+  );
+
+  testWidgets(
     'the file and folder menus offer 压缩 and archive extraction is direct',
     (tester) async {
       final fixture = await BrowserUiFixture.create();
