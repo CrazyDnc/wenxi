@@ -726,11 +726,16 @@ void main() {
       final download = find.widgetWithText(TextButton, '下载');
       expect(tester.widget<TextButton>(download).onPressed, isNull);
       final reads = value.connector.reads.length;
-      await tester.tap(find.text('假期相册'));
+      // Folder rows always open; checkboxes are the way to select them.
+      final checkbox = find.descendant(
+        of: find.byKey(const ValueKey('browser-file-photos')),
+        matching: find.byType(Checkbox),
+      );
+      await tester.tap(checkbox);
       await tester.pumpAndSettle();
       expect(find.text('已选 1 项'), findsOneWidget);
       expect(value.connector.reads, hasLength(reads));
-      await tester.tap(find.text('假期相册'));
+      await tester.tap(checkbox);
       await tester.pumpAndSettle();
       expect(find.text('已选 0 项'), findsOneWidget);
       expect(find.text('完成'), findsOneWidget);
@@ -1080,4 +1085,43 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  for (final view in ['list', 'grid']) {
+    browserTest('Tapping a $view folder while selecting opens it', (
+      tester,
+    ) async {
+      final value = await fixture(tester, view: view);
+      await value.render(tester);
+      await tester.longPress(find.text('01 海边照片.jpg'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 项'), findsOneWidget);
+      await tester.tap(find.text('假期相册'));
+      await tester.pumpAndSettle();
+      expect(find.text('旧目录视频.mp4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  browserTest('Folder checkbox selects without opening, row tap still opens', (
+    tester,
+  ) async {
+    final value = await fixture(tester);
+    await value.render(tester);
+    await tester.longPress(find.text('01 海边照片.jpg'));
+    await tester.pumpAndSettle();
+    final checkbox = find.descendant(
+      of: find.byKey(const ValueKey('browser-file-photos')),
+      matching: find.byType(Checkbox),
+    );
+    expect(checkbox, findsOneWidget);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    expect(find.text('已选 2 项'), findsOneWidget);
+    expect(find.text('旧目录视频.mp4'), findsNothing);
+    await tester.tap(find.text('假期相册'));
+    await tester.pumpAndSettle();
+    expect(find.text('旧目录视频.mp4'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -9,6 +9,7 @@ import '../app_services.dart';
 import '../core/json.dart';
 import '../domain/downloads.dart';
 import '../domain/download_eta.dart';
+import '../domain/list_sort.dart';
 import '../domain/models.dart' show CloudPlatform;
 import '../preview/document_format.dart';
 import '../download/completed_files.dart';
@@ -33,6 +34,7 @@ import 'player_page.dart';
 import 'download_protection_page.dart';
 import 'download_concurrency_dialog.dart';
 import 'download_completion_option.dart';
+import 'list_sort_menu.dart';
 import 'uc_tv_authorization_page.dart';
 import 'uc_video_download.dart';
 import 'document_preview.dart';
@@ -232,6 +234,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     builder: (context, _) {
       final manager = widget.services.downloads, all = _pageTasks;
       final inFolder = widget._folderId != null;
+      final sort = ListSort.parse(widget.services.store.data['downloadSort']);
       final foldersByTask = inFolder
           ? const <String, DownloadFolderGroup>{}
           : indexDownloadFolders(all);
@@ -239,22 +242,21 @@ class _DownloadsPageState extends State<DownloadsPage>
       final concurrencyOptions = {1, 2, 3, 5, 8, 16, 32, concurrent}.toList()
         ..sort();
       final groups = List.generate(6, (_) => <DownloadTask>[]);
+      int rankOf(DownloadTask task) => switch (task.status) {
+        DownloadStatus.running => 0,
+        DownloadStatus.pending => 1,
+        DownloadStatus.paused => 2,
+        DownloadStatus.failed => 3,
+        DownloadStatus.completed => 4,
+        _ => 5,
+      };
       for (final task in all) {
         if (!accepts(task, filter)) continue;
-        final rank = switch (task.status) {
-          DownloadStatus.running => 0,
-          DownloadStatus.pending => 1,
-          DownloadStatus.paused => 2,
-          DownloadStatus.failed => 3,
-          DownloadStatus.completed => 4,
-          _ => 5,
-        };
-        groups[rank].add(task);
+        groups[rankOf(task)].add(task);
       }
       // Manager snapshots already have descending creation times. Grouping
       // preserves that order within each status without sorting on every tick.
       final tasks = [for (final group in groups) ...group];
-      final rowIndices = <Key, int>{};
       final rows = <DownloadTask>[];
       final visibleFolderMembers = <Object, List<String>>{};
       for (final task in tasks) {
@@ -264,12 +266,70 @@ class _DownloadsPageState extends State<DownloadsPage>
           members.add(task.id);
           if (members.length > 1) continue;
         }
-        rowIndices[folder == null
-                ? ValueKey(task.id)
-                : _DownloadFolderKey(folder.id)] =
-            rows.length;
         rows.add(task);
       }
+      if (!sort.isDefault) {
+        // Folder rows sort by their aggregate: best member status keeps the
+        // group placement, newest member time / summed size / folder name
+        // provide the key within the status group.
+        final folderRank = <Object, int>{},
+            folderTime = <Object, int>{},
+            folderSize = <Object, int>{};
+        for (final task in tasks) {
+          final folder = foldersByTask[task.id];
+          if (folder == null) continue;
+          final rank = rankOf(task);
+          folderRank.update(
+            folder.id,
+            (value) => value < rank ? value : rank,
+            ifAbsent: () => rank,
+          );
+          folderTime.update(
+            folder.id,
+            (value) => value > task.createdAt ? value : task.createdAt,
+            ifAbsent: () => task.createdAt,
+          );
+          final size = task.total > 0 ? task.total : task.spec.expectedSize;
+          folderSize.update(folder.id, (value) => value + size,
+              ifAbsent: () => size);
+        }
+        int timeOf(DownloadTask task) {
+          final folder = foldersByTask[task.id];
+          return folder == null ? task.createdAt : folderTime[folder.id]!;
+        }
+
+        String nameOf(DownloadTask task) {
+          final folder = foldersByTask[task.id];
+          return folder == null ? task.spec.fileName : folder.name;
+        }
+
+        int sizeOf(DownloadTask task) {
+          final folder = foldersByTask[task.id];
+          return folder == null
+              ? (task.total > 0 ? task.total : task.spec.expectedSize)
+              : folderSize[folder.id]!;
+        }
+
+        final compare = sort.comparator<DownloadTask>(
+          time: timeOf,
+          name: nameOf,
+          size: sizeOf,
+          fallback: (x, y) => y.createdAt.compareTo(x.createdAt),
+        );
+        rows.sort((a, b) {
+          final fa = foldersByTask[a.id], fb = foldersByTask[b.id];
+          final ra = fa == null ? rankOf(a) : folderRank[fa.id]!;
+          final rb = fb == null ? rankOf(b) : folderRank[fb.id]!;
+          if (ra != rb) return ra.compareTo(rb);
+          return compare(a, b);
+        });
+      }
+      final rowIndices = <Key, int>{
+        for (var i = 0; i < rows.length; i++)
+          foldersByTask[rows[i].id] == null
+              ? ValueKey(rows[i].id)
+              : _DownloadFolderKey(foldersByTask[rows[i].id]!.id): i,
+      };
       return PopScope(
         canPop: !widget.active || !_selecting,
         onPopInvokedWithResult: (didPop, _) {
@@ -372,6 +432,11 @@ class _DownloadsPageState extends State<DownloadsPage>
                         ),
                       ],
                     ),
+                    ListSortMenu(
+                      key: const Key('download-sort'),
+                      sort: sort,
+                      onChanged: _changeSort,
+                    ),
                     TextButton(
                       key: const Key('download-failure-help'),
                       onPressed: _showDownloadHelp,
@@ -460,6 +525,16 @@ class _DownloadsPageState extends State<DownloadsPage>
     },
   );
 
+  void _changeSort(ListSort value) {
+    unawaited(
+      widget.services.store.put('downloadSort', value.value).catchError((
+        Object _,
+      ) {
+        if (mounted) message(context, '排序方式保存失败，请重试');
+      }),
+    );
+  }
+
   Widget _folderRow(DownloadFolderGroup folder, List<String> visibleIds) {
     final label = folder.name;
     final allSelected = visibleIds.every(_selected.contains);
@@ -467,6 +542,11 @@ class _DownloadsPageState extends State<DownloadsPage>
     final summary = folder.summary;
     final platform = folder.tasks.first.spec.platform;
     final percent = '${(summary.progress * 100).round()}%';
+    final allDone = folder.tasks.every(
+      (task) => task.status == DownloadStatus.completed,
+    );
+    final canPause = folder.tasks.any((task) => task.active);
+    final canResume = folder.tasks.any(DownloadBatchAction.resume.accepts);
     void open() {
       Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -484,24 +564,81 @@ class _DownloadsPageState extends State<DownloadsPage>
       );
     }
 
-    return AppContextMenu<bool>(
+    // The folder's own directory: destination root plus the group name, or
+    // the first saved member's parent for older records without destination.
+    String? folderLocation() {
+      for (final task in folder.tasks) {
+        final destination = task.destination;
+        if (destination != null && destination.isNotEmpty) {
+          return p.join(destination, folder.name);
+        }
+      }
+      for (final task in folder.tasks) {
+        final path = task.savedPath;
+        if (path != null) return p.dirname(path);
+      }
+      return null;
+    }
+
+    void gotoFiles() {
+      final target = folderLocation();
+      if (target == null) {
+        message(context, '文件不存在或已被移动');
+        return;
+      }
+      widget.services.requestLocalFiles(target);
+    }
+
+    Future<void> openLocation() async {
+      final target = folderLocation();
+      if (target == null) {
+        message(context, '文件不存在或已被移动');
+        return;
+      }
+      if (isDesktopPlatform) {
+        await busy(
+          context,
+          () => revealDesktopFile(target, widget.services.windows),
+          label: Platform.isMacOS ? '在访达中显示…' : '打开资源管理器…',
+        );
+      } else {
+        widget.services.requestLocalFiles(target);
+      }
+    }
+
+    return AppContextMenu<String>(
       key: _DownloadFolderKey(folder.id),
       enabled: !_batching,
       identity: (_selecting, allSelected),
       actions: () => [
         if (!_selecting)
           const AppMenuAction(
-            value: false,
+            value: 'open',
             label: '查看文件夹任务',
             icon: CupertinoIcons.folder_open,
           ),
+        if (allDone && !_selecting)
+          const AppMenuAction(
+            value: 'goto-files',
+            label: '去文件页',
+            icon: CupertinoIcons.folder,
+          ),
         AppMenuAction(
-          value: true,
+          value: 'select',
           label: allSelected ? '取消选择此文件夹' : '选择此文件夹',
           icon: CupertinoIcons.checkmark_circle,
         ),
       ],
-      onSelected: (select) => select ? _toggleTasks(visibleIds) : open(),
+      onSelected: (action) {
+        switch (action) {
+          case 'select':
+            _toggleTasks(visibleIds);
+          case 'goto-files':
+            gotoFiles();
+          default:
+            open();
+        }
+      },
       child: TransferTaskRow(
         rowKey: ValueKey(('download-folder', folder.id)),
         name: label,
@@ -543,6 +680,46 @@ class _DownloadsPageState extends State<DownloadsPage>
         ),
         trailing: _selecting
             ? const SizedBox.shrink()
+            : canPause
+            ? TransferActionButton(
+                key: ValueKey('download-folder-action-${folder.id}'),
+                icon: CupertinoIcons.pause,
+                label: '暂停文件夹下载',
+                color: themeAccent(context),
+                onPressed: _batching
+                    ? null
+                    : () => _runSelectedAction(
+                        DownloadBatchAction.pause,
+                        ids: folder.tasks
+                            .where((task) => task.active)
+                            .map((task) => task.id)
+                            .toList(),
+                      ),
+              )
+            : canResume
+            ? TransferActionButton(
+                key: ValueKey('download-folder-action-${folder.id}'),
+                icon: CupertinoIcons.play,
+                label: '继续文件夹下载',
+                color: themeAccent(context),
+                onPressed: _batching
+                    ? null
+                    : () => _runSelectedAction(
+                        DownloadBatchAction.resume,
+                        ids: folder.tasks
+                            .where(DownloadBatchAction.resume.accepts)
+                            .map((task) => task.id)
+                            .toList(),
+                      ),
+              )
+            : allDone
+            ? TransferActionButton(
+                key: ValueKey('download-folder-action-${folder.id}'),
+                icon: CupertinoIcons.folder,
+                label: '打开位置',
+                color: themeAccent(context),
+                onPressed: _batching ? null : openLocation,
+              )
             : Icon(
                 CupertinoIcons.chevron_right,
                 size: 16,
@@ -1076,8 +1253,13 @@ class _DownloadsPageState extends State<DownloadsPage>
           ),
         const AppMenuAction(
           value: 'folder',
-          label: '打开所在文件夹',
+          label: '打开位置',
           icon: CupertinoIcons.folder_open,
+        ),
+        const AppMenuAction(
+          value: 'goto-files',
+          label: '去文件页',
+          icon: CupertinoIcons.folder,
         ),
         const AppMenuAction(
           value: 'share',
@@ -1460,9 +1642,14 @@ class _DownloadsPageState extends State<DownloadsPage>
                       if (isDesktopPlatform)
                         const AppMenuAction(
                           value: 'folder',
-                          label: '打开所在文件夹',
+                          label: '打开位置',
                           icon: CupertinoIcons.folder_open,
                         ),
+                      const AppMenuAction(
+                        value: 'goto-files',
+                        label: '去文件页',
+                        icon: CupertinoIcons.folder,
+                      ),
                     ],
                     onSelected: (action) => _taskAction(task.id, action),
                   ),
@@ -1788,9 +1975,14 @@ class _DownloadsPageState extends State<DownloadsPage>
                                 }.contains(fileKind(task.spec.fileName))))
                           ListTile(
                             leading: const Icon(CupertinoIcons.folder_open),
-                            title: const Text('打开所在文件夹'),
+                            title: const Text('打开位置'),
                             onTap: () => Navigator.pop(context, 'folder'),
                           ),
+                        ListTile(
+                          leading: const Icon(CupertinoIcons.folder),
+                          title: const Text('去文件页'),
+                          onTap: () => Navigator.pop(context, 'goto-files'),
+                        ),
                         ListTile(
                           leading: const Icon(CupertinoIcons.share),
                           title: const Text('分享文件'),
@@ -1989,6 +2181,13 @@ class _DownloadsPageState extends State<DownloadsPage>
         await _open(task, play: true);
       case 'folder':
         await _open(task, reveal: true);
+      case 'goto-files':
+        final path = task.savedPath;
+        if (path == null) {
+          message(context, '文件不存在或已被移动');
+          return;
+        }
+        widget.services.requestLocalFiles(p.dirname(path));
       case 'share':
         await _share(task);
       case 'copy':

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -109,6 +110,7 @@ void main() {
     bool blockedInspection = false,
     bool unfinishedSavedFile = false,
     bool folderDownload = false,
+    bool folderAllDone = false,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -124,12 +126,16 @@ void main() {
       root = await Directory.systemTemp.createTemp('aster-download-selection-');
       files = _SelectionFiles(Directory(p.join(root.path, 'saved')));
       final tasks = <Json>[];
-      for (final (id, name, status, createdAt) in [
+      for (final (id, name, baseStatus, createdAt) in [
         ('completed-a', '旅行回忆 第一集.mp4', DownloadStatus.completed, 4),
         ('completed-b', '旅行回忆 第二集.mp4', DownloadStatus.completed, 3),
         ('paused', '待续传的资料.zip', DownloadStatus.paused, 2),
         ('failed', '等待重试的文件.zip', DownloadStatus.failed, 1),
       ]) {
+        var status = baseStatus;
+        if (folderDownload && folderAllDone && id != 'completed-b') {
+          status = DownloadStatus.completed;
+        }
         String? savedPath;
         if (status == DownloadStatus.completed ||
             unfinishedSavedFile && status == DownloadStatus.failed) {
@@ -1371,4 +1377,115 @@ void main() {
       );
     });
   }
+
+  testWidgets('Download sort menu reorders within status groups and persists', (
+    tester,
+  ) async {
+    final (services, _, _) = await render(tester);
+    double top(String name) => tester.getTopLeft(find.text(name)).dy;
+    // Default keeps descending creation time inside the completed group.
+    expect(top('旅行回忆 第一集.mp4'), lessThan(top('旅行回忆 第二集.mp4')));
+    await tester.tap(find.byKey(const Key('download-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('时间 · 正序'));
+    await tester.runAsync(() => services.store.flush());
+    await tester.pumpAndSettle();
+    expect(services.store.data['downloadSort'], 'time:asc');
+    expect(top('旅行回忆 第二集.mp4'), lessThan(top('旅行回忆 第一集.mp4')));
+    // Status grouping survives the custom order.
+    expect(top('待续传的资料.zip'), lessThan(top('旅行回忆 第二集.mp4')));
+    await tester.tap(find.byKey(const Key('download-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('名称 · 倒序'));
+    await tester.runAsync(() => services.store.flush());
+    await tester.pumpAndSettle();
+    expect(services.store.data['downloadSort'], 'name:desc');
+    expect(top('旅行回忆 第二集.mp4'), lessThan(top('旅行回忆 第一集.mp4')));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Folder row resumes unfinished members with one button', (
+    tester,
+  ) async {
+    final (services, _, _) = await render(tester, folderDownload: true);
+    final action = find.byKey(
+      const ValueKey('download-folder-action-trip-batch'),
+    );
+    expect(action, findsOneWidget);
+    expect(
+      find.descendant(of: action, matching: find.byIcon(CupertinoIcons.play)),
+      findsOneWidget,
+    );
+    await tester.tap(action);
+    await waitFor(
+      tester,
+      () =>
+          services.downloads.task('paused')!.status != DownloadStatus.paused &&
+          services.downloads.task('failed')!.status != DownloadStatus.failed,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Folder row pauses running members with one button', (
+    tester,
+  ) async {
+    final (services, _, _) = await render(tester, folderDownload: true);
+    // Restore marks saved running tasks interrupted; start one through the
+    // manager so the folder genuinely has an active member.
+    await tester.runAsync(() => services.downloads.resume('paused'));
+    await waitFor(
+      tester,
+      () => services.downloads.task('paused')!.status == DownloadStatus.running,
+    );
+    final action = find.byKey(
+      const ValueKey('download-folder-action-trip-batch'),
+    );
+    expect(
+      find.descendant(of: action, matching: find.byIcon(CupertinoIcons.pause)),
+      findsOneWidget,
+    );
+    await tester.tap(action);
+    await waitFor(
+      tester,
+      () => services.downloads.task('paused')!.status == DownloadStatus.paused,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Completed folder row opens its location', (tester) async {
+    final (services, _, _) = await render(
+      tester,
+      folderDownload: true,
+      folderAllDone: true,
+    );
+    final action = find.byKey(
+      const ValueKey('download-folder-action-trip-batch'),
+    );
+    expect(
+      find.descendant(of: action, matching: find.byIcon(CupertinoIcons.folder)),
+      findsOneWidget,
+    );
+    final before = services.localFilesNavigation.value;
+    await tester.tap(action);
+    if (!Platform.isWindows && !Platform.isMacOS) {
+      // Mobile branch jumps to the files tab at the folder's directory.
+      expect(services.localFilesNavigation.value, before + 1);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('本地文件'), findsWidgets);
+      // Let the files tab finish its real directory load before teardown.
+      for (
+        var i = 0;
+        i < 100 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    } else {
+      await tester.pumpAndSettle();
+    }
+    expect(tester.takeException(), isNull);
+  });
 }

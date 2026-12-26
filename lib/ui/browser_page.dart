@@ -2706,12 +2706,14 @@ class _BrowserPageState extends State<BrowserPage> {
   });
 
   void _open(CloudFile file) {
-    if (_selecting && !widget.picking) {
+    // Folders always open, even in selection mode; checkboxes, long-press and
+    // the context menu remain the ways to select them.
+    if (file.isDirectory) {
+      _enter(file);
+    } else if (_selecting && !widget.picking) {
       _toggle(file);
     } else if (AliyunShareLink.isFastTransfer(session)) {
       _operate('save', items);
-    } else if (file.isDirectory) {
-      _enter(file);
     } else {
       _operate('preview', [file]);
     }

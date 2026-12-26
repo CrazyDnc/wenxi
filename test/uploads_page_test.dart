@@ -610,4 +610,25 @@ void main() {
       }
     });
   }
+
+  testWidgets('Upload sort menu orders tasks by size and persists', (
+    tester,
+  ) async {
+    await setup(tester, preview: true);
+    // Put two tasks into the completed group so the custom order is visible.
+    services.uploads.task('preview-pending')!.status = UploadStatus.completed;
+    await tester.tap(find.byKey(const Key('upload-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('大小 · 倒序'));
+    await tester.pumpAndSettle();
+    expect(services.store.data['uploadSort'], 'size:desc');
+    double top(String name) => tester.getTopLeft(find.text(name)).dy;
+    expect(top('项目资料备份.zip'), lessThan(top('使用说明.pdf')));
+    await tester.tap(find.byKey(const Key('upload-sort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('默认 · 状态优先'));
+    await tester.pumpAndSettle();
+    expect(services.store.data['uploadSort'], 'default');
+    expect(tester.takeException(), isNull);
+  });
 }

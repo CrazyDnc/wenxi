@@ -9,6 +9,7 @@ import 'package:asterlink/data/providers/tianyi.dart';
 import 'package:asterlink/data/state_store.dart';
 import 'package:asterlink/domain/models.dart';
 import 'package:asterlink/main.dart';
+import 'package:asterlink/platform/windows_actions.dart';
 import 'package:asterlink/ui/browser_page.dart';
 import 'support.dart';
 
@@ -130,6 +131,7 @@ class BrowserUiFixture {
     CloudPlatform platform = CloudPlatform.tianyi,
     String view = 'list',
     DateTime Function() clock = DateTime.now,
+    WindowsActions? windowsActions,
   }) async {
     final directory = Directory.systemTemp.createTempSync(
       'asterlink-browser-test-',
@@ -152,6 +154,7 @@ class BrowserUiFixture {
       platformFeatures: false,
       clock: clock,
       http: FakeHttp(),
+      windowsActions: windowsActions,
     );
     services.cloud.connectors[platform] = connector;
     await services.initialize();

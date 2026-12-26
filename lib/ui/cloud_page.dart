@@ -44,20 +44,91 @@ const cloudEntries = <(String, String, CloudPlatform?)>[
   ('smb', 'SMB', CloudPlatform.smb),
 ];
 
-class CloudPage extends StatelessWidget {
-  const CloudPage(this.services, {super.key, this.onParseShare});
+class CloudPage extends StatefulWidget {
+  const CloudPage(
+    this.services, {
+    super.key,
+    this.onParseShare,
+    this.onBrowserDepthChanged,
+    this.navigatorKey,
+  });
   final AppServices services;
   final VoidCallback? onParseShare;
+
+  /// Reports how many routes are pushed above the account list inside the
+  /// tab, so the shell can hide its own app bar while a browser is embedded.
+  final ValueChanged<int>? onBrowserDepthChanged;
+
+  /// Optional key owned by the shell so system back can be forwarded into
+  /// the embedded browser instead of leaving the tab.
+  final GlobalKey<NavigatorState>? navigatorKey;
+
+  @override
+  State<CloudPage> createState() => _CloudPageState();
+}
+
+class _CloudNavigatorObserver extends NavigatorObserver {
+  _CloudNavigatorObserver(this.onDepthChanged);
+  final ValueChanged<int> onDepthChanged;
+  int _depth = 0;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) {
+      _depth++;
+      onDepthChanged(_depth);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (_depth > 0) {
+      _depth--;
+      onDepthChanged(_depth);
+    }
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null && _depth > 0) {
+      _depth--;
+      onDepthChanged(_depth);
+    }
+  }
+}
+
+class _CloudPageState extends State<CloudPage> {
+  AppServices get services => widget.services;
+  final _ownNavigatorKey = GlobalKey<NavigatorState>();
+  GlobalKey<NavigatorState> get _navigatorKey =>
+      widget.navigatorKey ?? _ownNavigatorKey;
+  late final _CloudNavigatorObserver _observer = _CloudNavigatorObserver((
+    depth,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onBrowserDepthChanged?.call(depth);
+    });
+  });
+
+  @override
+  Widget build(BuildContext context) => Navigator(
+    key: _navigatorKey,
+    observers: [_observer],
+    onGenerateRoute: (settings) => MaterialPageRoute<void>(
+      settings: settings,
+      builder: (_) => _accountList(),
+    ),
+  );
+
   Future<void> _parseLanzou(BuildContext context) async {
     if (!allowCloudAction(context, services.control, CloudPlatform.lanzou)) {
       return;
     }
-    if (onParseShare != null) {
-      onParseShare!();
+    if (widget.onParseShare != null) {
+      widget.onParseShare!();
       message(context, '支持不登录解析');
     } else {
-      await Navigator.push<void>(
-        context,
+      await _navigatorKey.currentState!.push<void>(
         MaterialPageRoute(
           builder: (_) => PageFrame(title: '蓝奏云解析', child: ParsePage(services)),
         ),
@@ -95,15 +166,13 @@ class CloudPage extends StatelessWidget {
       label: '正在打开${platform.shortName}…',
     );
     if (session != null && context.mounted) {
-      Navigator.push(
-        context,
+      _navigatorKey.currentState!.push(
         MaterialPageRoute<void>(builder: (_) => BrowserPage(services, session)),
       );
     }
   }
 
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
+  Widget _accountList() => AnimatedBuilder(
     animation: services,
     builder: (context, _) => RefreshIndicator(
       onRefresh: services.refreshAccounts,
@@ -135,8 +204,7 @@ class CloudPage extends StatelessWidget {
                         const Text('暂未显示任何网盘'),
                         const SizedBox(height: 12),
                         OutlinedButton.icon(
-                          onPressed: () => Navigator.push<void>(
-                            context,
+                          onPressed: () => _navigatorKey.currentState!.push<void>(
                             MaterialPageRoute(
                               builder: (_) => CloudListSettingsPage(services),
                             ),

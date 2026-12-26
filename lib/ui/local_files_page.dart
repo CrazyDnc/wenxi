@@ -11,12 +11,16 @@ import '../archive/archive_queue.dart';
 import '../archive/archive_format.dart';
 import '../core/json.dart';
 import '../data/local_file_operations.dart';
+import '../domain/list_sort.dart';
 import '../platform/completed_file_actions.dart';
+import '../platform/desktop_actions.dart';
+import '../platform/desktop_platform.dart';
 import '../playback/playback_sources.dart';
 import '../preview/document_format.dart';
 import 'app_popup_menu.dart';
 import 'common.dart';
 import 'document_preview.dart';
+import 'list_sort_menu.dart';
 import 'player_page.dart';
 
 class _LocalFile {
@@ -25,11 +29,13 @@ class _LocalFile {
     required this.name,
     required this.isDirectory,
     required this.size,
+    this.modified,
   });
 
   final String path, name;
   final bool isDirectory;
   final int size;
+  final DateTime? modified;
 }
 
 /// The bottom "文件" tab: a plain directory browser rooted at the app-managed
@@ -61,6 +67,15 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   final _selectedPaths = <String>{};
   final _archiveSettledSeen = <String>{};
   bool _passwordPromptOpen = false;
+  ListSort _sort = ListSort.standard;
+  bool _searchMode = false;
+  final _searchText = TextEditingController();
+  bool _includeSubfolders = false;
+  List<_LocalFile> _searchResults = const [];
+  bool _searchLoading = false;
+  String? _searchError;
+  int _searchGeneration = 0;
+  Timer? _searchDebounce;
 
   LocalFileOperations? get _operations {
     final root = _root;
@@ -70,6 +85,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   @override
   void initState() {
     super.initState();
+    _sort = ListSort.parse(widget.services.store.data['localFilesSort']);
     widget.services.localFilesSelection.value = false;
     widget.services.localFilesNavigation.addListener(_onNavigationRequest);
     final queue = widget.services.archives;
@@ -112,6 +128,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _searchText.dispose();
     widget.services.archives.removeListener(_onArchiveQueueChanged);
     widget.services.localFilesNavigation.removeListener(_onNavigationRequest);
     if (widget.services.localFilesSelection.value) {
@@ -138,6 +156,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         ? base
         : p.dirname(target);
     _current = target;
+    _resetSearch();
   }
 
   Future<void> _load() async {
@@ -170,18 +189,28 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         final name = p.basename(entity.path);
         if (name.isEmpty || name.startsWith('.') || entity is Link) continue;
         if (entity is Directory) {
+          DateTime? modified;
+          try {
+            modified = (await entity.stat()).modified;
+          } catch (_) {
+            // A directory can disappear while it is being listed.
+          }
           entries.add(
             _LocalFile(
               path: entity.path,
               name: name,
               isDirectory: true,
               size: 0,
+              modified: modified,
             ),
           );
         } else if (entity is File) {
           var size = 0;
+          DateTime? modified;
           try {
-            size = (await entity.stat()).size;
+            final stat = await entity.stat();
+            size = stat.size;
+            modified = stat.modified;
           } catch (_) {
             // A file can disappear while the directory is being listed.
           }
@@ -191,19 +220,20 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
               name: name,
               isDirectory: false,
               size: size,
+              modified: modified,
             ),
           );
         }
       }
-      entries.sort((a, b) {
-        if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      });
+      _sortEntries(entries);
       if (!mounted || generation != _generation) return;
       setState(() {
         _entries = entries;
         _loading = false;
-        final present = entries.map((entry) => entry.path).toSet();
+        final present = {
+          ...entries.map((entry) => entry.path),
+          ..._searchResults.map((entry) => entry.path),
+        };
         _selectedPaths.removeWhere((path) => !present.contains(path));
         if (_selectedPaths.isEmpty) _selectionMode = false;
       });
@@ -218,12 +248,218 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     }
   }
 
+  void _sortEntries(List<_LocalFile> entries) {
+    int byName(_LocalFile a, _LocalFile b) =>
+        a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    final compare = _sort.comparator<_LocalFile>(
+      time: (e) => e.modified?.millisecondsSinceEpoch ?? 0,
+      name: (e) => e.name,
+      size: (e) => e.size,
+      fallback: byName,
+    );
+    entries.sort((a, b) {
+      // Folders stay before files, matching the cloud browser convention.
+      if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+      if (_sort.isDefault) return byName(a, b);
+      if (_sort.field == 'time' &&
+          (a.modified == null || b.modified == null)) {
+        return byName(a, b);
+      }
+      return compare(a, b);
+    });
+  }
+
+  void _changeSort(ListSort value) {
+    setState(() {
+      _sort = value;
+      final entries = _entries;
+      if (entries != null) _sortEntries(entries);
+    });
+    unawaited(
+      widget.services.store.put('localFilesSort', value.value).catchError((
+        Object _,
+      ) {
+        if (mounted) message(context, '排序方式保存失败，请重试');
+      }),
+    );
+  }
+
+  List<_LocalFile>? get _displayed {
+    if (!_searchMode) return _entries;
+    if (_includeSubfolders) return _searchResults;
+    final entries = _entries;
+    final query = _searchText.text.trim().toLowerCase();
+    if (entries == null || query.isEmpty) return entries;
+    return entries
+        .where((entry) => entry.name.toLowerCase().contains(query))
+        .toList(growable: false);
+  }
+
+  void _resetSearch() {
+    _searchDebounce?.cancel();
+    _searchGeneration++;
+    _searchMode = false;
+    _includeSubfolders = false;
+    _searchText.clear();
+    _searchResults = const [];
+    _searchLoading = false;
+    _searchError = null;
+  }
+
+  void _enterSearch() => setState(() => _searchMode = true);
+
+  void _exitSearch() {
+    setState(() {
+      _resetSearch();
+      _selectionMode = false;
+      _selectedPaths.clear();
+    });
+    _syncSelection();
+  }
+
+  void _onSearchChanged() {
+    setState(() {});
+    if (!_includeSubfolders) return;
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) unawaited(_runRecursiveSearch());
+    });
+  }
+
+  Future<void> _runRecursiveSearch() async {
+    final current = _current;
+    final query = _searchText.text.trim().toLowerCase();
+    final generation = ++_searchGeneration;
+    if (current == null || query.isEmpty) {
+      setState(() {
+        _searchResults = const [];
+        _searchLoading = false;
+        _searchError = null;
+      });
+      return;
+    }
+    setState(() {
+      _searchLoading = true;
+      _searchError = null;
+    });
+    final results = <_LocalFile>[];
+    try {
+      await for (final entity in Directory(
+        current,
+      ).list(recursive: true, followLinks: false)) {
+        if (!mounted || generation != _searchGeneration) return;
+        final name = p.basename(entity.path);
+        if (name.isEmpty || name.startsWith('.')) continue;
+        final relative = p.relative(entity.path, from: current);
+        if (p.split(relative).any((part) => part.startsWith('.'))) continue;
+        if (!name.toLowerCase().contains(query)) continue;
+        if (entity is Directory) {
+          results.add(
+            _LocalFile(
+              path: entity.path,
+              name: name,
+              isDirectory: true,
+              size: 0,
+            ),
+          );
+        } else if (entity is File) {
+          var size = 0;
+          DateTime? modified;
+          try {
+            final stat = await entity.stat();
+            size = stat.size;
+            modified = stat.modified;
+          } catch (_) {
+            // A file can disappear while the search is running.
+          }
+          results.add(
+            _LocalFile(
+              path: entity.path,
+              name: name,
+              isDirectory: false,
+              size: size,
+              modified: modified,
+            ),
+          );
+        }
+        if (results.length >= 1000) break;
+      }
+      if (!mounted || generation != _searchGeneration) return;
+      _sortEntries(results);
+      setState(() {
+        _searchResults = results;
+        _searchLoading = false;
+      });
+    } catch (error) {
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() {
+        _searchError = errorText(error);
+        _searchLoading = false;
+      });
+    }
+  }
+
+  Widget _buildSearchBar(ColorScheme colors) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
+    child: Row(
+      children: [
+        Expanded(
+          child: TextField(
+            key: const Key('local-files-search-input'),
+            controller: _searchText,
+            autofocus: true,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              hintText: _includeSubfolders ? '搜索文件及子文件夹' : '搜索当前文件夹',
+              prefixIcon: const Icon(CupertinoIcons.search, size: 18),
+              isDense: true,
+              suffixIcon: _searchText.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: '清除搜索',
+                      icon: const Icon(
+                        CupertinoIcons.xmark_circle_fill,
+                        size: 18,
+                      ),
+                      onPressed: () {
+                        _searchText.clear();
+                        _onSearchChanged();
+                      },
+                    ),
+            ),
+            onChanged: (_) => _onSearchChanged(),
+            onSubmitted: (_) {
+              if (_includeSubfolders) unawaited(_runRecursiveSearch());
+            },
+          ),
+        ),
+        IconButton(
+          key: const Key('local-files-search-subfolders'),
+          tooltip: _includeSubfolders ? '仅搜索当前文件夹' : '包含子文件夹',
+          color: _includeSubfolders ? themeAccent(context) : null,
+          icon: const Icon(CupertinoIcons.folder),
+          onPressed: () {
+            setState(() => _includeSubfolders = !_includeSubfolders);
+            _onSearchChanged();
+          },
+        ),
+        IconButton(
+          key: const Key('local-files-search-close'),
+          tooltip: '退出搜索',
+          onPressed: _exitSearch,
+          icon: const Icon(CupertinoIcons.xmark),
+        ),
+      ],
+    ),
+  );
+
   void _openDirectory(String path) {
     setState(() {
       _current = path;
       _entries = null;
       _selectionMode = false;
       _selectedPaths.clear();
+      _resetSearch();
     });
     _syncSelection();
     unawaited(_load());
@@ -254,15 +490,22 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return PopScope(
-      canPop: !_selectionMode,
+      canPop: !_selectionMode && !_searchMode,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectionMode) _exitSelection();
+        if (didPop) return;
+        if (_selectionMode) {
+          _exitSelection();
+        } else if (_searchMode) {
+          _exitSearch();
+        }
       },
       child: Column(
         key: const PageStorageKey('local-files-page'),
         children: [
           if (_selectionMode)
             _buildSelectionHeader(colors)
+          else if (_searchMode)
+            _buildSearchBar(colors)
           else
             _buildToolbar(colors),
           Divider(height: 1, color: border(context)),
@@ -391,7 +634,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         TextButton(
           key: const Key('local-files-select-all'),
           onPressed: () {
-            final entries = _entries;
+            final entries = _displayed;
             if (entries == null) return;
             setState(() {
               _selectedPaths.addAll(entries.map((entry) => entry.path));
@@ -529,6 +772,17 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             ),
           ),
           IconButton(
+            key: const Key('local-files-search'),
+            tooltip: '搜索',
+            onPressed: _enterSearch,
+            icon: const Icon(CupertinoIcons.search),
+          ),
+          ListSortMenu(
+            key: const Key('local-files-sort'),
+            sort: _sort,
+            onChanged: _changeSort,
+          ),
+          IconButton(
             key: const Key('local-files-refresh'),
             tooltip: '刷新',
             onPressed: _loading ? null : _load,
@@ -570,8 +824,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   }
 
   Widget _buildBody(ColorScheme colors) {
-    final entries = _entries;
-    if (_error != null) {
+    final entries = _displayed;
+    if (_error != null && !_searchMode) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -607,12 +861,37 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     if (entries == null) {
       return const Center(child: CircularProgressIndicator());
     }
+    if (_searchMode && _includeSubfolders) {
+      if (_searchLoading) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (_searchError != null) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(_searchError!, textAlign: TextAlign.center),
+          ),
+        );
+      }
+      if (_searchText.text.trim().isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              '输入关键词，搜索当前文件夹及其子文件夹',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: colors.onSurfaceVariant),
+            ),
+          ),
+        );
+      }
+    }
     if (entries.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
-            '还没有本地文件\n下载或解压的文件会出现在这里',
+            _searchMode ? '没有匹配的文件' : '还没有本地文件\n下载或解压的文件会出现在这里',
             textAlign: TextAlign.center,
             style: TextStyle(color: colors.onSurfaceVariant),
           ),
@@ -625,16 +904,27 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         key: const Key('local-files-list'),
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: entries.length,
-        itemBuilder: (context, index) => _buildRow(entries[index], colors),
+        itemBuilder: (context, index) {
+          final entry = entries[index];
+          String? location;
+          final current = _current;
+          if (_searchMode && _includeSubfolders && current != null) {
+            final relative = p.relative(p.dirname(entry.path), from: current);
+            if (relative != '.') location = relative;
+          }
+          return _buildRow(entry, colors, location: location);
+        },
       ),
     );
   }
 
-  Widget _buildRow(_LocalFile entry, ColorScheme colors) {
+  Widget _buildRow(_LocalFile entry, ColorScheme colors, {String? location}) {
     final selected = _selectedPaths.contains(entry.path);
     final canExtract = !entry.isDirectory && isSupportedArchiveName(entry.name);
+    // Recursive results can repeat names across directories; key by path.
+    final rowId = _searchMode && _includeSubfolders ? entry.path : entry.name;
     return InkWell(
-      key: ValueKey('local-file-${entry.name}'),
+      key: ValueKey('local-file-$rowId'),
       onTap: () =>
           _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
       onDoubleTap: !_selectionMode && !entry.isDirectory
@@ -675,7 +965,8 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                     style: const TextStyle(fontSize: 14),
                   ),
                   Text(
-                    entry.isDirectory ? '文件夹' : formatBytes(entry.size),
+                    location ??
+                        (entry.isDirectory ? '文件夹' : formatBytes(entry.size)),
                     style: TextStyle(
                       fontSize: 12,
                       color: colors.onSurfaceVariant,
@@ -686,7 +977,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
             ),
             if (!_selectionMode)
               AppPopupMenuButton<String>(
-                key: ValueKey('local-file-menu-${entry.name}'),
+                key: ValueKey('local-file-menu-$rowId'),
                 tooltip: '文件操作',
                 icon: CupertinoIcons.ellipsis,
                 menuConstraints: const BoxConstraints(
@@ -706,6 +997,12 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                       value: 'share',
                       label: '分享文件',
                       icon: CupertinoIcons.share,
+                    ),
+                  if (isDesktopPlatform)
+                    const AppMenuAction(
+                      value: 'reveal',
+                      label: '打开位置',
+                      icon: CupertinoIcons.folder_open,
                     ),
                   const AppMenuAction(
                     value: 'compress',
@@ -861,6 +1158,12 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         await _compress(entry);
       case 'share':
         await _share(entry);
+      case 'reveal':
+        await busy(
+          context,
+          () => revealDesktopFile(entry.path, widget.services.windows),
+          label: Platform.isMacOS ? '在访达中显示…' : '打开资源管理器…',
+        );
       case 'rename':
         await _rename(entry);
       case 'copy':
@@ -1066,7 +1369,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
   }
 
   List<_LocalFile> get _selectedEntries {
-    final entries = _entries;
+    final entries = _displayed;
     if (entries == null) return const [];
     return entries
         .where((entry) => _selectedPaths.contains(entry.path))

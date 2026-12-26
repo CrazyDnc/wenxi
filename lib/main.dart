@@ -323,6 +323,8 @@ class _MainShellState extends State<MainShell>
   late bool _hideResourceNavigation =
       widget.services.settings.hideResourceNavigation;
   double _pageSwipeDistance = 0;
+  int _cloudBrowserDepth = 0;
+  final _cloudNavigatorKey = GlobalKey<NavigatorState>();
   static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '本地文件', '我的'];
 
   Widget _retainedTab(int index, Widget Function() builder) {
@@ -1148,7 +1150,9 @@ class _MainShellState extends State<MainShell>
                       : Theme.of(context).brightness == Brightness.dark
                       ? const Color(0xff101012)
                       : const Color(0xfff7f8fb),
-                  appBar: AppBar(
+                  appBar: selected == 2 && _cloudBrowserDepth > 0
+                      ? null
+                      : AppBar(
                     backgroundColor: backgroundSurface(context),
                     leading: _hiddenResourcePage
                         ? BackButton(
@@ -1283,6 +1287,15 @@ class _MainShellState extends State<MainShell>
                                       2,
                                       () => CloudPage(
                                         widget.services,
+                                        navigatorKey: _cloudNavigatorKey,
+                                        onBrowserDepthChanged: (depth) {
+                                          if (mounted &&
+                                              depth != _cloudBrowserDepth) {
+                                            setState(
+                                              () => _cloudBrowserDepth = depth,
+                                            );
+                                          }
+                                        },
                                         onParseShare: () {
                                           setState(() => selected = 0);
                                           WidgetsBinding.instance
@@ -1323,15 +1336,23 @@ class _MainShellState extends State<MainShell>
                     ),
                   ),
                   bottomNavigationBar:
-                      rail || widget.services.localFilesSelection.value
-                      ? null
-                      : _navigation(context, rail: false),
+                      rail ? null : _navigation(context, rail: false),
                 );
                 return DesktopMouseBack(
                   child: PopScope(
-                    canPop: !_hiddenResourcePage,
+                    canPop:
+                        !_hiddenResourcePage &&
+                        !(selected == 2 && _cloudBrowserDepth > 0),
                     onPopInvokedWithResult: (didPop, _) {
-                      if (!didPop && _hiddenResourcePage) _selectTab(0);
+                      if (didPop) return;
+                      if (_hiddenResourcePage) {
+                        _selectTab(0);
+                      } else if (selected == 2 && _cloudBrowserDepth > 0) {
+                        // System back only reaches the root navigator; hand
+                        // it to the embedded cloud browser so directory and
+                        // selection state unwind before leaving the tab.
+                        _cloudNavigatorKey.currentState?.maybePop();
+                      }
                     },
                     child: rail
                         ? Row(

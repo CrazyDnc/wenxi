@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:asterlink/platform/windows_actions.dart';
 import 'package:asterlink/ui/local_files_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -329,4 +330,63 @@ void main() {
       await fixture.close();
     }
   });
+
+  testWidgets('the file menu offers reveal only on desktop platforms', (
+    tester,
+  ) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(
+        () => File(p.join(saved.path, 'a.txt')).writeAsString('a'),
+      );
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+      await tester.tap(find.byKey(const ValueKey('local-file-menu-a.txt')));
+      await tester.pumpAndSettle();
+      if (Platform.isWindows || Platform.isMacOS) {
+        expect(find.text('打开位置'), findsOneWidget);
+      } else {
+        expect(find.text('打开位置'), findsNothing);
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets(
+    'the file menu reveals the entry in Explorer on Windows',
+    (tester) async {
+      final calls = <(String, List<String>)>[];
+      final fixture = await BrowserUiFixture.create(
+        windowsActions: WindowsActions(
+          supported: true,
+          start: (command, arguments) async => calls.add((command, arguments)),
+          run: (_, _) async => fail('Widget must not really run system commands'),
+        ),
+      );
+      try {
+        final saved = Directory(p.join(fixture.directory.path, 'saved'));
+        await tester.runAsync(() async {
+          await saved.create(recursive: true);
+          await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        });
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+        );
+        await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+        await tester.tap(find.byKey(const ValueKey('local-file-menu-a.txt')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('打开位置'));
+        await tester.pumpAndSettle();
+        expect(calls.single.$1, 'explorer.exe');
+        expect(calls.single.$2, ['/select,', p.join(saved.path, 'a.txt')]);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await fixture.close();
+      }
+    },
+    skip: !Platform.isWindows,
+  );
 }

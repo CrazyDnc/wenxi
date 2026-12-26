@@ -157,7 +157,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('说明.txt'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('打开所在文件夹'));
+        await tester.tap(find.text('打开位置'));
         for (var i = 0; i < 100 && calls.isEmpty; i++) {
           await tester.pump(const Duration(milliseconds: 20));
           await tester.runAsync(
@@ -174,8 +174,16 @@ void main() {
         expect(calls.length, 1);
         await tester.tap(find.text('视频 (1).mp4'));
         await tester.pumpAndSettle();
-        expect(find.text('打开所在文件夹'), findsOneWidget);
+        expect(find.text('打开位置'), findsOneWidget);
+        expect(find.text('去文件页'), findsOneWidget);
         expect(find.text('播放视频'), findsOneWidget);
+        final navigationBefore = services.localFilesNavigation.value;
+        await tester.tap(find.text('去文件页'));
+        await tester.pumpAndSettle();
+        expect(services.localFilesNavigation.value, navigationBefore + 1);
+        expect(services.localFilesTarget, root.path);
+        await tester.tap(find.text('视频 (1).mp4'));
+        await tester.pumpAndSettle();
         Navigator.of(tester.element(find.text('播放视频'))).pop();
         await tester.pumpAndSettle();
         await tester.tap(find.text('未完成.mp4'));

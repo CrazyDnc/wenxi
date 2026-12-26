@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../app_services.dart';
+import '../domain/list_sort.dart';
 import '../domain/uploads.dart';
 import '../upload/upload_task.dart';
 import '../transfer/rapid_transfer_task.dart';
@@ -13,6 +14,7 @@ import 'app_popup_menu.dart';
 import 'download_progress.dart';
 import 'transfer_widgets.dart';
 import 'download_concurrency_dialog.dart';
+import 'list_sort_menu.dart';
 
 class UploadsPage extends StatefulWidget {
   const UploadsPage(this.services, {super.key, this.active = true});
@@ -177,6 +179,20 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
     builder: (context, _) {
       final all = widget.services.uploads.tasks;
       final cross = widget.services.rapidTransfers.tasks;
+      final sort = ListSort.parse(widget.services.store.data['uploadSort']);
+      final compare = sort.comparator<
+        ({UploadTask? upload, RapidTransferTask? cross})
+      >(
+        time: (t) => t.upload?.createdAt ?? t.cross!.createdAt,
+        name: (t) => t.upload?.name ?? t.cross!.folderName,
+        size: (t) =>
+            t.upload?.size ??
+            t.cross!.selections.fold<int>(0, (sum, f) => sum + f.size),
+        fallback: (x, y) =>
+            (y.upload?.createdAt ?? y.cross!.createdAt).compareTo(
+              x.upload?.createdAt ?? x.cross!.createdAt,
+            ),
+      );
       final tasks =
           <({UploadTask? upload, RapidTransferTask? cross})>[
             for (final t in all.where((t) => accepts(t, filter)))
@@ -194,11 +210,13 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
                 ? 2
                 : 3;
             final order = rank(a).compareTo(rank(b));
-            return order != 0
-                ? order
-                : (b.upload?.createdAt ?? b.cross!.createdAt).compareTo(
-                    a.upload?.createdAt ?? a.cross!.createdAt,
-                  );
+            if (order != 0) return order;
+            if (sort.isDefault) {
+              return (b.upload?.createdAt ?? b.cross!.createdAt).compareTo(
+                a.upload?.createdAt ?? a.cross!.createdAt,
+              );
+            }
+            return compare(a, b);
           });
       final indices = {
         for (var i = 0; i < tasks.length; i++)
@@ -271,6 +289,7 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
   Widget _concurrencyBar() {
     final concurrent = widget.services.settings.crossTransferConcurrent;
     final options = {1, 2, 3, 5, 8, concurrent}.toList()..sort();
+    final sort = ListSort.parse(widget.services.store.data['uploadSort']);
     return Container(
       key: const Key('cross-transfer-concurrency-setting'),
       decoration: BoxDecoration(
@@ -316,9 +335,20 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
               }
             },
           ),
+          ListSortMenu(
+            key: const Key('upload-sort'),
+            sort: sort,
+            onChanged: _changeSort,
+          ),
         ],
       ),
     );
+  }
+
+  void _changeSort(ListSort value) {
+    widget.services.store.put('uploadSort', value.value).catchError((Object _) {
+      if (mounted) message(context, '排序方式保存失败，请重试');
+    });
   }
 
   Widget _summary(List<UploadTask> all, List<RapidTransferTask> cross) {

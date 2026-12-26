@@ -140,7 +140,7 @@ void main() {
   );
 
   testWidgets(
-    'selection mode hides the floating navigation and restores it on exit',
+    'selection mode keeps the floating navigation and blocks tab swipes',
     (tester) async {
       final fixture = await BrowserUiFixture.create();
       try {
@@ -167,7 +167,7 @@ void main() {
           find.byKey(const Key('local-files-delete-selected')),
           findsOneWidget,
         );
-        expect(find.byKey(const ValueKey('navigation-4')), findsNothing);
+        expect(find.byKey(const ValueKey('navigation-4')), findsOneWidget);
 
         await tester.drag(
           find.byKey(const Key('main-page-swipe-area')),
@@ -189,4 +189,186 @@ void main() {
       }
     },
   );
+
+  testWidgets('sort menu orders files by size and time and persists', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = Directory(p.join(fixture.directory.path, 'saved'));
+      await tester.runAsync(() async {
+        await saved.create(recursive: true);
+        await Directory(p.join(saved.path, 'docs')).create();
+        final a = File(p.join(saved.path, 'a.txt'));
+        await a.writeAsString('a');
+        final z = File(p.join(saved.path, 'z.txt'));
+        await z.writeAsString('z' * 100);
+        await a.setLastModified(DateTime(2026, 1, 2));
+        await z.setLastModified(DateTime(2026, 1, 1));
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+      );
+      await _waitForFiles(tester, find.text('a.txt'));
+      double top(String name) => tester.getTopLeft(find.text(name)).dy;
+      Future<void> choose(String label) async {
+        await tester.tap(find.byKey(const Key('local-files-sort')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+
+      // Default: folders first, then names ascending.
+      expect(top('docs'), lessThan(top('a.txt')));
+      expect(top('a.txt'), lessThan(top('z.txt')));
+
+      await choose('大小 · 倒序');
+      expect(fixture.services.store.data['localFilesSort'], 'size:desc');
+      expect(top('docs'), lessThan(top('z.txt')));
+      expect(top('z.txt'), lessThan(top('a.txt')));
+
+      await choose('时间 · 正序');
+      expect(fixture.services.store.data['localFilesSort'], 'time:asc');
+      expect(top('z.txt'), lessThan(top('a.txt')));
+
+      await choose('时间 · 倒序');
+      expect(top('a.txt'), lessThan(top('z.txt')));
+
+      await choose('默认 · 状态优先');
+      expect(fixture.services.store.data['localFilesSort'], 'default');
+      expect(top('a.txt'), lessThan(top('z.txt')));
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('search filters the current directory and clears on exit', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = Directory(p.join(fixture.directory.path, 'saved'));
+      await tester.runAsync(() async {
+        await saved.create(recursive: true);
+        await File(p.join(saved.path, 'alpha.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'beta.md')).writeAsString('b');
+        await File(p.join(saved.path, 'gamma.txt')).writeAsString('c');
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+      );
+      await _waitForFiles(tester, find.text('alpha.txt'));
+      await tester.tap(find.byKey(const Key('local-files-search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('local-files-search-input')),
+        'txt',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('alpha.txt'), findsOneWidget);
+      expect(find.text('gamma.txt'), findsOneWidget);
+      expect(find.text('beta.md'), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('local-files-search-input')),
+        'nothing-matches',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('没有匹配的文件'), findsOneWidget);
+      await tester.tap(find.byTooltip('清除搜索'));
+      await tester.pumpAndSettle();
+      expect(find.text('beta.md'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('local-files-search-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('local-files-search')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('select-all during search covers only the filtered rows', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = Directory(p.join(fixture.directory.path, 'saved'));
+      await tester.runAsync(() async {
+        await saved.create(recursive: true);
+        await File(p.join(saved.path, 'alpha.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'beta.md')).writeAsString('b');
+        await File(p.join(saved.path, 'gamma.txt')).writeAsString('c');
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+      );
+      await _waitForFiles(tester, find.text('alpha.txt'));
+      await tester.tap(find.byKey(const Key('local-files-search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('local-files-search-input')),
+        'txt',
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('alpha.txt'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('local-files-select-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('recursive search finds nested files and folder results open', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = Directory(p.join(fixture.directory.path, 'saved'));
+      await tester.runAsync(() async {
+        await saved.create(recursive: true);
+        await Directory(p.join(saved.path, 'nested')).create();
+        await File(p.join(saved.path, 'nested', 'deep.txt')).writeAsString('d');
+        await File(p.join(saved.path, 'top.txt')).writeAsString('t');
+      });
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: LocalFilesPage(fixture.services))),
+      );
+      await _waitForFiles(tester, find.text('top.txt'));
+      await tester.tap(find.byKey(const Key('local-files-search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('local-files-search-input')),
+        'deep',
+      );
+      await tester.pumpAndSettle();
+      // Current-directory mode does not see nested files.
+      expect(find.text('deep.txt'), findsNothing);
+      await tester.tap(find.byKey(const Key('local-files-search-subfolders')));
+      await tester.pump(const Duration(milliseconds: 350));
+      await _waitForFiles(tester, find.text('deep.txt'));
+      // The result shows its relative directory.
+      expect(find.text('nested'), findsOneWidget);
+      // Folder results open the directory and leave search mode.
+      await tester.enterText(
+        find.byKey(const Key('local-files-search-input')),
+        'nest',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await _waitForFiles(tester, find.text('nested'));
+      await tester.tap(find.text('nested'));
+      await _waitForFiles(tester, find.text('deep.txt'));
+      expect(find.byKey(const Key('local-files-search')), findsOneWidget);
+      expect(find.byKey(const Key('local-files-search-input')), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
 }

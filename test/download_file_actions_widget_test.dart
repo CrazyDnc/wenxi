@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:asterlink/app_services.dart';
 import 'package:asterlink/data/state_store.dart';
 import 'package:asterlink/domain/downloads.dart';
@@ -239,4 +241,126 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('解压…'), findsOneWidget);
   });
+
+  testWidgets('Completed downloads jump to their directory in the files tab', (
+    tester,
+  ) async {
+    final fixture = await render(tester);
+    final before = fixture.services.localFilesNavigation.value;
+    await choose(tester, 'movie.mp4', '去文件页');
+    final task = fixture.services.downloads.task('movie-mp4')!;
+    expect(fixture.services.localFilesNavigation.value, before + 1);
+    expect(fixture.services.localFilesTarget, p.dirname(task.savedPath!));
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<(AppServices, Directory)> renderFolder(
+    WidgetTester tester, {
+    required bool allDone,
+  }) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('wenxi-folder-actions-'),
+    ))!;
+    final services = (await tester.runAsync(() async {
+      final value = AppServices(
+        controlEnabled: false,
+        store: StateStore.memory({
+          'tasks': [
+            for (final (name, status) in [
+              ('a.jpg', DownloadStatus.completed),
+              ('b.jpg', allDone
+                  ? DownloadStatus.completed
+                  : DownloadStatus.paused),
+            ])
+              DownloadTask(
+                id: name.replaceAll('.', '-'),
+                spec: DownloadSpec(
+                  url: 'https://example.test/$name',
+                  fileName: name,
+                  relativePath: '相册',
+                  folderBatchId: 'album',
+                ),
+                createdAt: 1,
+                status: status,
+                savedPath: p.join(root.path, '相册', name),
+              ).toJson(),
+          ],
+        }),
+        dataDirectory: root,
+        cacheDirectory: Directory('${root.path}/cache'),
+        transport: FakeNative(),
+        files: FakeFiles(Directory('${root.path}/saved')),
+        http: FakeHttp(),
+        platformFeatures: false,
+      );
+      await value.downloads.initialize();
+      return value;
+    }))!;
+    tester.view.physicalSize = const Size(393, 864);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DownloadsPage(services)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await services.close();
+        await root.delete(recursive: true);
+      });
+    });
+    return (services, root);
+  }
+
+  testWidgets(
+    'Completed folder groups jump to their directory from the context menu',
+    (tester) async {
+      final (services, root) = await renderFolder(tester, allDone: true);
+      final row = find.byKey(
+        const ValueKey<(String, Object)>(('download-folder', 'album')),
+      );
+      expect(row, findsOneWidget);
+      final mouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await mouse.down(tester.getCenter(row));
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(find.text('查看文件夹任务'), findsOneWidget);
+      expect(find.text('去文件页'), findsOneWidget);
+      final before = services.localFilesNavigation.value;
+      await tester.tap(find.text('去文件页'));
+      await tester.pumpAndSettle();
+      expect(services.localFilesNavigation.value, before + 1);
+      expect(services.localFilesTarget, p.join(root.path, '相册'));
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Unfinished folder groups do not offer the files tab jump',
+    (tester) async {
+      final (_, _) = await renderFolder(tester, allDone: false);
+      final row = find.byKey(
+        const ValueKey<(String, Object)>(('download-folder', 'album')),
+      );
+      final mouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await mouse.down(tester.getCenter(row));
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(find.text('查看文件夹任务'), findsOneWidget);
+      expect(find.text('去文件页'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
 }
