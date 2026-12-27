@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../app_services.dart';
-import '../core/json.dart';
 import '../data/resource_link_checks.dart';
 import '../domain/resource_search.dart';
 import 'common.dart';
@@ -14,6 +12,7 @@ import 'resource_search_page.dart';
 import 'resource_search_history.dart';
 import 'resource_content_details.dart';
 import 'search_announcement.dart';
+import 'web_browser_page.dart';
 
 class ResourceHomePage extends StatefulWidget {
   const ResourceHomePage(
@@ -213,11 +212,13 @@ class _ResourceHomePageState extends State<ResourceHomePage>
       if (selected.canParse ||
           widget.services.sources.candidates(selected.url).isNotEmpty) {
         await widget.onOpen(selected);
-      } else if (!await launchUrl(
-        Uri.parse(selected.url),
-        mode: LaunchMode.externalApplication,
-      )) {
-        throw const AppException('无法打开资源链接');
+      } else {
+        await openWebBrowser(
+          context,
+          widget.services,
+          selected.url,
+          title: selected.title,
+        );
       }
     } catch (e) {
       if (mounted) message(context, errorText(e));

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:asterlink/ui/skeleton_loading.dart';
@@ -32,12 +33,14 @@ import 'package:asterlink/ui/preview_page.dart';
 import 'package:asterlink/ui/document_download_preview.dart';
 import 'package:asterlink/ui/resource_search_page.dart';
 import 'package:asterlink/ui/resource_home_page.dart';
+import 'package:asterlink/ui/web_browser_page.dart';
 import 'package:asterlink/ui/search_security_dialog.dart';
 import 'resource_search_test.dart' show SearchApiFixture;
 import 'support.dart';
 import 'fixtures/resource_search_samples.dart';
 import 'resource_link_check_support.dart';
 import 'background_support.dart';
+import 'webview_mock_support.dart';
 import 'browser_test_support.dart' show ThumbnailHttpClient;
 import 'remote_control_support.dart';
 import 'package:asterlink/domain/remote_control.dart';
@@ -115,22 +118,6 @@ class _SearchShareConnector extends CloudConnector {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-Future<void> _settleTab(WidgetTester tester, int index) async {
-  await tester.pump();
-  if (index == 4) {
-    // The Files page lists the directory asynchronously; its spinner must be
-    // allowed to finish before pumpAndSettle can complete.
-    for (var i = 0; i < 60; i++) {
-      if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump();
-    }
-  }
-  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -1160,7 +1147,7 @@ void main() {
 
   for (final home in [true, false]) {
     testWidgets(
-      'published ${home ? 'catalog' : 'recommendation'} offers external opening for an unsupported link',
+      'published ${home ? 'catalog' : 'recommendation'} opens an unsupported link in the in-app browser',
       (tester) async {
         final hit = ResourceSearchHit.fromRaw({
           'title': '后台推荐的公开资料',
@@ -1168,21 +1155,11 @@ void main() {
           'recommendation_id': 23,
           'description': '使用浏览器查看资料说明。',
         });
-        const channel = MethodChannel('plugins.flutter.io/url_launcher');
-        final calls = <MethodCall>[];
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          (call) async {
-            calls.add(call);
-            return true;
-          },
-        );
-        addTearDown(
-          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            channel,
-            null,
-          ),
-        );
+        final previous = InAppWebViewPlatform.instance;
+        InAppWebViewPlatform.instance = MockWebPlatform();
+        addTearDown(() {
+          if (previous != null) InAppWebViewPlatform.instance = previous;
+        });
         var opens = 0;
         await render(
           tester,
@@ -1196,13 +1173,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('浏览器打开'), findsOneWidget);
         await tester.tap(find.byKey(const Key('resource-content-open')));
-        await tester.pumpAndSettle();
-        expect(calls.single.method, 'launch');
-        expect(calls.single.arguments['url'], hit.url);
-        expect(calls.single.arguments['useWebView'], isFalse);
-        expect(calls.single.arguments['useSafariVC'], isFalse);
+        // The in-app browser shows an indeterminate progress bar while loading,
+        // so settle the route transition with fixed pumps instead of settling.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.byType(WebBrowserPage), findsOneWidget);
         expect(opens, 0);
-        expect(find.byKey(const Key('resource-content-details')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -1322,7 +1300,7 @@ void main() {
   });
 
   testWidgets(
-    'swiping switches all main tabs and preserves the resource input',
+    'mobile swipes keep the current tab and preserve the resource input',
     (tester) async {
       await render(tester, root: true);
       final resourceState = tester.state(find.byType(ResourceHomePage));
@@ -1330,29 +1308,19 @@ void main() {
         find.byKey(const Key('resource-home-search-input')),
         '学习资料',
       );
-      Future<void> swipe(double dx, int expected) async {
+      for (final dx in [-220.0, 220.0, -220.0, 220.0]) {
         await tester.drag(
           find.byKey(const Key('main-page-swipe-area')),
           Offset(dx, 0),
         );
-        await _settleTab(tester, expected);
+        await tester.pumpAndSettle();
         expect(
           tester
               .widget<AppNavigation>(find.byType(AppNavigation))
               .selectedIndex,
-          expected,
+          1,
         );
-        expect(tester.takeException(), isNull);
       }
-
-      for (final index in [2, 3, 4, 5, 5]) {
-        await swipe(-220, index);
-      }
-      for (final index in [4, 3, 2, 1, 0, 0]) {
-        await swipe(220, index);
-      }
-      await tester.tap(find.byKey(const ValueKey('navigation-1')));
-      await tester.pumpAndSettle();
       expect(tester.state(find.byType(ResourceHomePage)), same(resourceState));
       expect(
         tester
@@ -1363,6 +1331,7 @@ void main() {
             .text,
         '学习资料',
       );
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1444,7 +1413,7 @@ void main() {
     },
   );
 
-  testWidgets('swiping skips resources after its navigation entry is hidden', (
+  testWidgets('mobile swipes keep the tab when resources are hidden', (
     tester,
   ) async {
     await render(
@@ -1453,24 +1422,15 @@ void main() {
       initialTab: 0,
       hideResourceNavigation: true,
     );
-    for (final (dx, page) in [
-      (-220.0, 2),
-      (-220.0, 3),
-      (-220.0, 4),
-      (-220.0, 5),
-      (220.0, 4),
-      (220.0, 3),
-      (220.0, 2),
-      (220.0, 0),
-    ]) {
+    for (final dx in [-220.0, 220.0, -220.0, 220.0]) {
       await tester.drag(
         find.byKey(const Key('main-page-swipe-area')),
         Offset(dx, 0),
       );
-      await _settleTab(tester, page);
+      await tester.pumpAndSettle();
       expect(
         tester.widget<AppNavigation>(find.byType(AppNavigation)).selectedIndex,
-        page,
+        0,
       );
     }
     expect(find.byKey(const ValueKey('navigation-1')), findsNothing);

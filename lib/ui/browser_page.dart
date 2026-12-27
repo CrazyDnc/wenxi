@@ -146,6 +146,10 @@ class _BrowserPageState extends State<BrowserPage> {
   );
   int _fileListRevision = 0;
   final _directoryCheckpoints = <String, _DirectoryCheckpoint>{};
+  // Directories the user backed out of (trail segments + deepest checkpoint),
+  // newest last, so a forward swipe can re-enter them. Cleared on new navigation.
+  final _forwardDirectories = <(List<(String, String)>, _DirectoryCheckpoint?)>[];
+  NavigatorState? _navigator;
   final _progress = OperationProgress();
   late final CloudDirectorySearch _deepSearch;
   bool _searchResults = false;
@@ -222,6 +226,9 @@ class _BrowserPageState extends State<BrowserPage> {
     super.initState();
     if (!widget.picking) {
       widget.services.registerBrowserReturn(this, _captureReturnTarget);
+    }
+    if (!widget.picking && !widget.searchPage) {
+      widget.services.registerBrowserForward(this, _goForward);
     }
     _timeReference = widget.services.clock();
     accountRevision = widget.services.cloud
@@ -301,6 +308,7 @@ class _BrowserPageState extends State<BrowserPage> {
   @override
   void dispose() {
     widget.services.unregisterBrowserReturn(this);
+    widget.services.unregisterBrowserForward(this);
     widget.services.parserRules.removeListener(_parserRulesChanged);
     widget.services.control.removeListener(_controlChanged);
     widget.services.store.removeListener(_profileChanged);
@@ -315,6 +323,12 @@ class _BrowserPageState extends State<BrowserPage> {
     search.dispose();
     _fileScroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _navigator = Navigator.of(context);
   }
 
   void _parserRulesChanged() {
@@ -383,6 +397,12 @@ class _BrowserPageState extends State<BrowserPage> {
 
   void _returnToDirectory(int index) {
     if (index < 0 || index >= stack.length - 1) return;
+    final removed = stack.sublist(index + 1);
+    _forwardDirectories.add((
+      List.of(removed),
+      _directoryCheckpoints[removed.last.$1],
+    ));
+    if (_forwardDirectories.length > 8) _forwardDirectories.removeAt(0);
     final checkpoint = _directoryCheckpoints.remove(stack[index].$1);
     stack.removeRange(index + 1, stack.length);
     final ancestors = stack.map((part) => part.$1).toSet();
@@ -390,7 +410,16 @@ class _BrowserPageState extends State<BrowserPage> {
       (parent, _) => !ancestors.contains(parent),
     );
     highlight = null;
-    search.text = checkpoint?.searchText ?? '';
+    _restoreDirectory(checkpoint, searchText: checkpoint?.searchText ?? '');
+  }
+
+  /// Restores a directory checkpoint (files, scroll, paging) or reloads it when
+  /// the snapshot is missing, stale or the account changed.
+  void _restoreDirectory(
+    _DirectoryCheckpoint? checkpoint, {
+    required String searchText,
+  }) {
+    search.text = searchText;
     final offset = checkpoint?.display == (view, sort, ascending)
         ? checkpoint!.offset
         : 0.0;
@@ -428,6 +457,26 @@ class _BrowserPageState extends State<BrowserPage> {
       loading = false;
       if (!_hasMore) _deepSearch.remember(session, stack.last.$1, files);
     });
+  }
+
+  /// Advances the directory history for a forward swipe scoped to [scope] (the
+  /// tab's embedded navigator). Only the current, idle browser responds.
+  bool _goForward(Object scope) {
+    if (!mounted || !identical(_navigator, scope)) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    if (_selecting ||
+        _searchResults ||
+        loading ||
+        changingAccount ||
+        !_available ||
+        _forwardDirectories.isEmpty) {
+      return false;
+    }
+    final (trail, checkpoint) = _forwardDirectories.removeLast();
+    stack.addAll(trail);
+    highlight = null;
+    _restoreDirectory(checkpoint, searchText: '');
+    return true;
   }
 
   Future<void> _loadMore() async {
@@ -864,6 +913,7 @@ class _BrowserPageState extends State<BrowserPage> {
     }
     final trail = List<(String, String)>.of(_trailFor(file));
     _rememberDirectory();
+    _forwardDirectories.clear();
     stack
       ..clear()
       ..addAll(trail)
@@ -2394,6 +2444,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }) async {
     _resetSearch(clearCache: true);
     _directoryCheckpoints.clear();
+    _forwardDirectories.clear();
     request?.cancel();
     _pageRequest?.cancel();
     generation++;

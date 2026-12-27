@@ -14,6 +14,7 @@ class TransfersPage extends StatefulWidget {
     this.active = true,
     this.onFolderDepthChanged,
     this.navigatorKey,
+    this.observer,
   });
   final AppServices services;
   final bool active;
@@ -27,6 +28,10 @@ class TransfersPage extends StatefulWidget {
   /// the embedded folder view instead of leaving the tab.
   final GlobalKey<NavigatorState>? navigatorKey;
 
+  /// Optional observer owned by the shell so it can read the tab's forward
+  /// history for swipe navigation.
+  final TabNavigatorObserver? observer;
+
   @override
   State<TransfersPage> createState() => _TransfersPageState();
 }
@@ -37,11 +42,12 @@ class _TransfersPageState extends State<TransfersPage> {
   final _ownNavigatorKey = GlobalKey<NavigatorState>();
   GlobalKey<NavigatorState> get _navigatorKey =>
       widget.navigatorKey ?? _ownNavigatorKey;
-  late final TabNavigatorObserver _observer = TabNavigatorObserver((depth) {
+  late final TabNavigatorObserver _ownObserver = TabNavigatorObserver((depth) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onFolderDepthChanged?.call(depth);
     });
   });
+  TabNavigatorObserver get _observer => widget.observer ?? _ownObserver;
 
   void _selectionChanged(bool value) {
     if (mounted && value != _downloadSelecting) {

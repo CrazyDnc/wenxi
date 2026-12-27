@@ -509,6 +509,9 @@ class AppServices extends ChangeNotifier {
   final browserReturn = ValueNotifier<BrowserReturnTarget?>(null);
   final browserReturnNavigation = ValueNotifier<int>(0);
   final _browserReturnCaptures = <Object, BrowserReturnTarget? Function()>{};
+  // Embedded cloud browsers register a directory-forward handler keyed by their
+  // navigator so the shell can advance history inside the active tab only.
+  final _browserForwardCaptures = <Object, bool Function(Object)>{};
   final resourceNavigation = ValueNotifier<int>(0);
   final lanNavigation = ValueNotifier<int>(0);
   final guestDownloadNotice = ValueNotifier<bool>(false);
@@ -590,6 +593,22 @@ class AppServices extends ChangeNotifier {
 
   void unregisterBrowserReturn(Object owner) =>
       _browserReturnCaptures.remove(owner);
+
+  void registerBrowserForward(Object owner, bool Function(Object scope) capture) {
+    _browserForwardCaptures[owner] = capture;
+  }
+
+  void unregisterBrowserForward(Object owner) =>
+      _browserForwardCaptures.remove(owner);
+
+  /// Advances the directory history of the browser living in [scope] (the tab's
+  /// embedded navigator). Returns false when no current browser can go forward.
+  bool browserGoForward(Object scope) {
+    for (final capture in _browserForwardCaptures.values.toList().reversed) {
+      if (capture(scope)) return true;
+    }
+    return false;
+  }
 
   void requestResourceSearch() {
     if (!_closed) resourceNavigation.value++;
@@ -1302,6 +1321,7 @@ class AppServices extends ChangeNotifier {
     browserReturn.dispose();
     browserReturnNavigation.dispose();
     _browserReturnCaptures.clear();
+    _browserForwardCaptures.clear();
     resourceNavigation.dispose();
     lanNavigation.dispose();
     localFilesNavigation.dispose();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -52,6 +54,7 @@ class CloudPage extends StatefulWidget {
     this.onParseShare,
     this.onBrowserDepthChanged,
     this.navigatorKey,
+    this.observer,
   });
   final AppServices services;
   final VoidCallback? onParseShare;
@@ -64,6 +67,10 @@ class CloudPage extends StatefulWidget {
   /// the embedded browser instead of leaving the tab.
   final GlobalKey<NavigatorState>? navigatorKey;
 
+  /// Optional observer owned by the shell so it can read the tab's forward
+  /// history for swipe navigation.
+  final TabNavigatorObserver? observer;
+
   @override
   State<CloudPage> createState() => _CloudPageState();
 }
@@ -73,11 +80,17 @@ class _CloudPageState extends State<CloudPage> {
   final _ownNavigatorKey = GlobalKey<NavigatorState>();
   GlobalKey<NavigatorState> get _navigatorKey =>
       widget.navigatorKey ?? _ownNavigatorKey;
-  late final TabNavigatorObserver _observer = TabNavigatorObserver((depth) {
+  late final TabNavigatorObserver _ownObserver = TabNavigatorObserver((depth) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onBrowserDepthChanged?.call(depth);
     });
   });
+  TabNavigatorObserver get _observer => widget.observer ?? _ownObserver;
+
+  // Synchronous order override while an immediate-save reorder is persisting,
+  // so the drag animation does not wait on the state-store write.
+  List<CloudPlatform>? _pendingOrder;
+  int _orderSaves = 0;
 
   @override
   Widget build(BuildContext context) => Navigator(
@@ -154,11 +167,16 @@ class _CloudPageState extends State<CloudPage> {
             services.store.data['cloudListPreferences'],
             cloudEntries.map((entry) => entry.$3).whereType<CloudPlatform>(),
           );
+          final order = _pendingOrder ?? preferences.order;
           final entries = [
-            for (final platform in preferences.order)
+            for (final platform in order)
               if (!preferences.hidden.contains(platform))
                 cloudEntries.firstWhere((entry) => entry.$3 == platform),
           ];
+          final platform = Theme.of(context).platform;
+          final touch =
+              platform == TargetPlatform.android ||
+              platform == TargetPlatform.iOS;
           return CustomScrollView(
             key: const PageStorageKey('cloud-list'),
             physics: const AlwaysScrollableScrollPhysics(),
@@ -221,6 +239,25 @@ class _CloudPageState extends State<CloudPage> {
                               mainAxisExtent: 86,
                             ),
                       )
+                    : touch
+                    ? SliverReorderableList(
+                        itemCount: entries.length,
+                        onReorder: _reorderVisible,
+                        itemBuilder: (context, index) {
+                          final entry = entries[index];
+                          final platform = entry.$3;
+                          return Padding(
+                            key: ValueKey(
+                              'cloud-reorder-${platform?.key ?? entry.$1}',
+                            ),
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: ReorderableDelayedDragStartListener(
+                              index: index,
+                              child: _card(context, entry),
+                            ),
+                          );
+                        },
+                      )
                     : SliverList.separated(
                         itemCount: entries.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -234,6 +271,63 @@ class _CloudPageState extends State<CloudPage> {
       ),
     ),
   );
+
+  /// Applies a visible-row reorder to the full platform order (hidden entries
+  /// keep their slots) and persists it immediately.
+  void _reorderVisible(int oldIndex, int newIndex) {
+    if (newIndex > oldIndex) newIndex--;
+    final preferences = CloudListPreferences(
+      services.store.data['cloudListPreferences'],
+      cloudEntries.map((entry) => entry.$3).whereType<CloudPlatform>(),
+    );
+    if (_pendingOrder != null) {
+      preferences.order
+        ..clear()
+        ..addAll(_pendingOrder!);
+    }
+    final visible = [
+      for (final platform in preferences.order)
+        if (!preferences.hidden.contains(platform)) platform,
+    ];
+    if (oldIndex < 0 ||
+        oldIndex >= visible.length ||
+        newIndex < 0 ||
+        newIndex >= visible.length) {
+      return;
+    }
+    final moved = visible.removeAt(oldIndex);
+    visible.insert(newIndex, moved);
+    var next = 0;
+    final full = [
+      for (final platform in preferences.order)
+        preferences.hidden.contains(platform) ? platform : visible[next++],
+    ];
+    setState(() => _pendingOrder = full);
+    _orderSaves++;
+    unawaited(_persistOrder(full, preferences.hidden));
+  }
+
+  Future<void> _persistOrder(
+    List<CloudPlatform> order,
+    Set<CloudPlatform> hidden,
+  ) async {
+    try {
+      await services.store.put('cloudListPreferences', {
+        'order': [for (final platform in order) platform.name],
+        'hidden': [for (final platform in hidden) platform.name],
+      });
+    } catch (error) {
+      if (mounted) message(context, errorText(error));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _orderSaves--;
+          if (_orderSaves == 0) _pendingOrder = null;
+        });
+      }
+    }
+  }
+
   Widget _card(BuildContext context, (String, String, CloudPlatform?) entry) {
     final platform = entry.$3;
     return AppContextMenu<String>(
@@ -316,6 +410,9 @@ class _CloudPageState extends State<CloudPage> {
         credential = platform == null
             ? null
             : services.vault.credential(platform);
+    final touchPlatform =
+        Theme.of(context).platform == TargetPlatform.android ||
+        Theme.of(context).platform == TargetPlatform.iOS;
     final active =
         platform != null && LoginCredentials.stored(platform, credential);
     final paused = platform != null && !services.control.cloudEnabled(platform);
@@ -352,7 +449,9 @@ class _CloudPageState extends State<CloudPage> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _open(context, platform),
-          onLongPress: platform == null || !platform.requiresAccount
+          // On touch a long press starts a reorder drag; the account menu stays
+          // reachable through the row's "…" button and desktop right-click.
+          onLongPress: touchPlatform || platform == null || !platform.requiresAccount
               ? null
               : () => accountMenu(context, services, platform),
           child: ConstrainedBox(

@@ -1,0 +1,434 @@
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
+import '../app_services.dart';
+import '../domain/auth.dart' show WebLoginTarget;
+import 'common.dart';
+import 'parse_page.dart' show directDownloadDialog;
+
+/// True when a resource URL (or optional content type) looks like an HLS/DASH
+/// playback manifest. Shared by the request/resource sniffers and tests.
+bool isStreamUrl(String url, {String? contentType}) {
+  final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
+  if (path.endsWith('.m3u8') || path.endsWith('.mpd')) return true;
+  final type = contentType?.toLowerCase() ?? '';
+  return type.contains('mpegurl') || type.contains('dash+xml');
+}
+
+/// A playback manifest observed while browsing, with the context needed to
+/// fetch its segments (referer / user agent / cookies).
+class SniffedStream {
+  SniffedStream({
+    required this.url,
+    required this.label,
+    this.referer,
+    this.userAgent,
+  });
+  final String url, label;
+  final String? referer, userAgent;
+}
+
+/// Opens [url] in the in-app browser, which sniffs video manifests and offers
+/// "用文析下载". Non-HTTP(S) links are rejected with a message.
+Future<void> openWebBrowser(
+  BuildContext context,
+  AppServices services,
+  String url, {
+  String? title,
+}) async {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null ||
+      !uri.hasScheme ||
+      !const {'http', 'https'}.contains(uri.scheme)) {
+    message(context, '无法在内置浏览器打开该链接，可复制后重试');
+    return;
+  }
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => WebBrowserPage(services, initialUrl: uri, title: title),
+    ),
+  );
+}
+
+class WebBrowserPage extends StatefulWidget {
+  const WebBrowserPage(
+    this.services, {
+    super.key,
+    required this.initialUrl,
+    this.title,
+  });
+  final AppServices services;
+  final Uri initialUrl;
+  final String? title;
+
+  @override
+  State<WebBrowserPage> createState() => _WebBrowserPageState();
+}
+
+class _WebBrowserPageState extends State<WebBrowserPage> {
+  InAppWebViewController? _web;
+  final _streams = <String, SniffedStream>{};
+  late String _title = widget.title?.isNotEmpty == true
+      ? widget.title!
+      : widget.initialUrl.host;
+  Uri? _pageUrl;
+  double _progress = 0;
+  bool _loading = true;
+  bool _canBack = false, _canForward = false;
+  String _error = '';
+  late final String _userAgent = WebLoginTarget.mobileUserAgent;
+
+  InAppWebViewSettings get _settings => InAppWebViewSettings(
+    javaScriptEnabled: true,
+    domStorageEnabled: true,
+    useOnLoadResource: true,
+    useShouldInterceptRequest: defaultTargetPlatform == TargetPlatform.android,
+    supportZoom: true,
+    builtInZoomControls: true,
+    displayZoomControls: false,
+    mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+    thirdPartyCookiesEnabled: true,
+    incognito: false,
+    cacheEnabled: true,
+    userAgent: _userAgent,
+    preferredContentMode: UserPreferredContentMode.MOBILE,
+    mediaPlaybackRequiresUserGesture: false,
+    useWideViewPort: true,
+    loadWithOverviewMode: true,
+  );
+
+  // Hooks XHR/fetch and media elements so dynamically built manifest URLs are
+  // reported even on platforms without request interception (iOS/macOS).
+  static const _sniffScript = r'''
+(function() {
+  if (window.__asterSniff) return;
+  window.__asterSniff = true;
+  var re = /\.(m3u8|mpd)(\?|#|$)/i;
+  function report(u) {
+    try {
+      if (typeof u === 'string' && re.test(u) && window.flutter_inappwebview) {
+        window.flutter_inappwebview.callHandler('asterSniff', u);
+      }
+    } catch (e) {}
+  }
+  var open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(m, u) {
+    report(u);
+    return open.apply(this, arguments);
+  };
+  var fetch = window.fetch;
+  if (fetch) {
+    window.fetch = function(input) {
+      try { report(typeof input === 'string' ? input : (input && input.url)); } catch (e) {}
+      return fetch.apply(this, arguments);
+    };
+  }
+  function scan() {
+    try {
+      document.querySelectorAll('video,audio,source').forEach(function(el) {
+        report(el.src || el.currentSrc);
+      });
+    } catch (e) {}
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scan);
+  } else {
+    scan();
+  }
+  setInterval(scan, 1500);
+})();
+''';
+
+  void _addStream(String url, {String? referer}) {
+    if (!mounted || !isStreamUrl(url)) return;
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme || _streams.containsKey(url)) return;
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final label = segments.isNotEmpty && isStreamUrl(segments.last)
+        ? segments.last
+        : uri.host;
+    setState(() {
+      _streams[url] = SniffedStream(
+        url: url,
+        label: label,
+        referer: referer ?? (_pageUrl ?? widget.initialUrl).toString(),
+        userAgent: _userAgent,
+      );
+    });
+  }
+
+  Future<void> _updateNavigation() async {
+    final web = _web;
+    if (web == null || !mounted) return;
+    final back = await web.canGoBack();
+    final forward = await web.canGoForward();
+    if (mounted) {
+      setState(() {
+        _canBack = back;
+        _canForward = forward;
+      });
+    }
+  }
+
+  Future<void> _download(SniffedStream stream) async {
+    final headers = <String, String>{
+      if (stream.referer != null) 'Referer': stream.referer!,
+      if (stream.userAgent != null) 'User-Agent': stream.userAgent!,
+    };
+    try {
+      final cookies = await CookieManager.instance().getCookies(
+        url: WebUri(stream.url),
+      );
+      if (cookies.isNotEmpty) {
+        headers['Cookie'] = cookies
+            .map((c) => '${c.name}=${c.value}')
+            .join('; ');
+      }
+    } catch (_) {
+      // Cookies are best-effort; many HLS sites only need referer + UA.
+    }
+    if (!mounted) return;
+    await directDownloadDialog(
+      context,
+      widget.services,
+      initial: stream.url,
+      fileName: stream.label,
+      headers: headers,
+    );
+  }
+
+  Future<void> _showStreams() async {
+    if (_streams.isEmpty) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * .7,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Text(
+                  '检测到的视频流',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final stream in _streams.values)
+                      ListTile(
+                        leading: const Icon(Icons.movie_outlined),
+                        title: Text(
+                          stream.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          stream.url,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: FilledButton(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            unawaited(_download(stream));
+                          },
+                          child: const Text('用文析下载'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: Text(
+                  '加密或 blob 播放流可能无法下载；下载会带上当前页面的 Referer 与 Cookie。',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reload() async {
+    setState(() {
+      _error = '';
+      _loading = true;
+    });
+    await _web?.reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: '关闭',
+          icon: const Icon(Icons.close),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        title: Text(_title, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            tooltip: '后退',
+            onPressed: _canBack ? () => unawaited(_web?.goBack()) : null,
+            icon: const Icon(Icons.arrow_back),
+          ),
+          IconButton(
+            tooltip: '前进',
+            onPressed: _canForward ? () => unawaited(_web?.goForward()) : null,
+            icon: const Icon(Icons.arrow_forward),
+          ),
+          IconButton(
+            key: const Key('web-browser-streams'),
+            tooltip: '检测到的视频流',
+            onPressed: _streams.isEmpty ? null : _showStreams,
+            icon: Badge.count(
+              count: _streams.length,
+              isLabelVisible: _streams.isNotEmpty,
+              child: const Icon(Icons.video_library_outlined),
+            ),
+          ),
+          IconButton(
+            tooltip: '重新加载',
+            onPressed: _reload,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_loading && _progress < 1)
+            LinearProgressIndicator(value: _progress == 0 ? null : _progress),
+          if (_error.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Text(_error, style: TextStyle(color: colors.error)),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _reload,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('重新加载'),
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: InAppWebView(
+              key: const ValueKey('web-browser-view'),
+              initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl.toString())),
+              initialSettings: _settings,
+              initialUserScripts: UnmodifiableListView([
+                UserScript(
+                  source: _sniffScript,
+                  injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                  forMainFrameOnly: false,
+                ),
+              ]),
+              onWebViewCreated: (web) {
+                _web = web;
+                web.addJavaScriptHandler(
+                  handlerName: 'asterSniff',
+                  callback: (args) {
+                    if (args.isNotEmpty) {
+                      _addStream(args.first.toString());
+                    }
+                  },
+                );
+              },
+              onLoadStart: (web, uri) {
+                if (!mounted) return;
+                setState(() {
+                  _loading = true;
+                  _error = '';
+                  _pageUrl = uri;
+                });
+              },
+              onLoadStop: (web, uri) async {
+                if (!mounted) return;
+                setState(() {
+                  _loading = false;
+                  _progress = 1;
+                  _pageUrl = uri ?? _pageUrl;
+                });
+                final title = await web.getTitle();
+                if (mounted && title != null && title.isNotEmpty) {
+                  setState(() => _title = title);
+                }
+                await _updateNavigation();
+              },
+              onTitleChanged: (web, title) {
+                if (mounted && title != null && title.isNotEmpty) {
+                  setState(() => _title = title);
+                }
+              },
+              onProgressChanged: (web, value) {
+                if (mounted) setState(() => _progress = value / 100);
+              },
+              onLoadResource: (web, resource) {
+                final url = resource.url?.toString();
+                if (url != null) _addStream(url);
+              },
+              shouldInterceptRequest: (web, request) async {
+                _addStream(request.url.toString());
+                return null;
+              },
+              onDownloadStartRequest: (web, request) async {
+                final url = request.url.toString();
+                final uri = Uri.tryParse(url);
+                if (uri == null ||
+                    !const {'http', 'https'}.contains(uri.scheme)) {
+                  return;
+                }
+                if (!mounted) return;
+                await directDownloadDialog(
+                  context,
+                  widget.services,
+                  initial: url,
+                  fileName: request.suggestedFilename ?? '',
+                  headers: {
+                    'Referer': (_pageUrl ?? widget.initialUrl).toString(),
+                    'User-Agent': _userAgent,
+                  },
+                );
+              },
+              shouldOverrideUrlLoading: (web, action) async {
+                final uri = action.request.url;
+                final scheme = uri?.scheme.toLowerCase() ?? '';
+                return const {'http', 'https', 'about'}.contains(scheme)
+                    ? NavigationActionPolicy.ALLOW
+                    : NavigationActionPolicy.CANCEL;
+              },
+              onReceivedError: (web, request, error) {
+                if (!mounted || request.isForMainFrame != true) return;
+                setState(() {
+                  _loading = false;
+                  _error = '页面加载失败（${error.type}），请检查网络后重新加载';
+                });
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

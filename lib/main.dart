@@ -19,6 +19,7 @@ import 'ui/remote_control_dialogs.dart';
 import 'ui/app_popup_menu.dart';
 import 'ui/cloud_page.dart';
 import 'ui/cloud_accounts_page.dart';
+import 'ui/tab_navigator_observer.dart';
 import 'ui/clipboard_link_banner.dart';
 import 'ui/common.dart';
 import 'ui/desktop_mouse_back.dart';
@@ -327,6 +328,22 @@ class _MainShellState extends State<MainShell>
   final _cloudNavigatorKey = GlobalKey<NavigatorState>();
   int _transferFolderDepth = 0;
   final _transfersNavigatorKey = GlobalKey<NavigatorState>();
+  late final TabNavigatorObserver _cloudObserver = TabNavigatorObserver((depth) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && depth != _cloudBrowserDepth) {
+        setState(() => _cloudBrowserDepth = depth);
+      }
+    });
+  });
+  late final TabNavigatorObserver _transfersObserver = TabNavigatorObserver((
+    depth,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && depth != _transferFolderDepth) {
+        setState(() => _transferFolderDepth = depth);
+      }
+    });
+  });
   static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '本地文件', '我的'];
 
   Widget _retainedTab(int index, Widget Function() builder) {
@@ -381,14 +398,37 @@ class _MainShellState extends State<MainShell>
     final direction =
         (distance < 0 ? 1 : -1) *
         (Directionality.of(context) == TextDirection.rtl ? -1 : 1);
-    final tabs = _navigationTabs;
-    final position = tabs.indexOf(selected);
-    _selectTab(
-      tabs[((position < 0 ? 0 : position) + direction).clamp(
-        0,
-        tabs.length - 1,
-      )],
-    );
+    // A horizontal swipe walks back/forward inside the current tab (cloud
+    // directories, transfer folder views) on every platform and never switches
+    // tabs; tabs without internal history simply ignore it.
+    _swipeNavigate(direction);
+  }
+
+  void _swipeNavigate(int direction) {
+    final GlobalKey<NavigatorState> key;
+    final TabNavigatorObserver observer;
+    if (selected == 2) {
+      key = _cloudNavigatorKey;
+      observer = _cloudObserver;
+    } else if (selected == 3) {
+      key = _transfersNavigatorKey;
+      observer = _transfersObserver;
+    } else {
+      return;
+    }
+    final navigator = key.currentState;
+    if (navigator == null) return;
+    if (direction < 0) {
+      unawaited(navigator.maybePop());
+      return;
+    }
+    // Forward restores the directory the user just backed out of, or rebuilds
+    // the last route popped inside this tab.
+    if (widget.services.browserGoForward(navigator)) return;
+    final builder = observer.takeForward();
+    if (builder != null) {
+      unawaited(navigator.push(MaterialPageRoute<void>(builder: builder)));
+    }
   }
 
   @override
@@ -1297,6 +1337,7 @@ class _MainShellState extends State<MainShell>
                                       () => CloudPage(
                                         widget.services,
                                         navigatorKey: _cloudNavigatorKey,
+                                        observer: _cloudObserver,
                                         onBrowserDepthChanged: (depth) {
                                           if (mounted &&
                                               depth != _cloudBrowserDepth) {
@@ -1323,6 +1364,7 @@ class _MainShellState extends State<MainShell>
                                         widget.services,
                                         active: selected == 3,
                                         navigatorKey: _transfersNavigatorKey,
+                                        observer: _transfersObserver,
                                         onFolderDepthChanged: (depth) {
                                           if (mounted &&
                                               depth != _transferFolderDepth) {

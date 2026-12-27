@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../app_services.dart';
 import '../data/resource_search.dart';
 import '../data/resource_link_checks.dart';
@@ -15,6 +14,7 @@ import 'resource_search_bar.dart';
 import 'resource_search_history.dart';
 import 'resource_preferences.dart';
 import 'resource_content_details.dart';
+import 'web_browser_page.dart';
 
 class ResourceSearchPage extends StatefulWidget {
   const ResourceSearchPage(
@@ -353,15 +353,7 @@ class _ResourceSearchPageState extends State<ResourceSearchPage>
   }
 
   Future<void> external(ResourceSearchHit hit) async {
-    try {
-      final launched = await launchUrl(
-        Uri.parse(hit.url),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched && mounted) message(context, '无法打开浏览器，可以复制链接后打开');
-    } catch (_) {
-      if (mounted) message(context, '无法打开浏览器，可以复制链接后打开');
-    }
+    await openWebBrowser(context, widget.services, hit.url, title: hit.title);
   }
 
   Future<void> copy(ResourceSearchHit hit) async {

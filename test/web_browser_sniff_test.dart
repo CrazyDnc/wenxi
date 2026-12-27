@@ -1,0 +1,163 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:asterlink/ui/web_browser_page.dart';
+
+import 'browser_test_support.dart';
+import 'webview_mock_support.dart';
+
+void main() {
+  group('isStreamUrl', () {
+    test('matches HLS and DASH manifests by path', () {
+      expect(isStreamUrl('https://cdn.example.com/video/index.m3u8'), isTrue);
+      expect(isStreamUrl('https://cdn.example.com/video/manifest.mpd'), isTrue);
+      expect(
+        isStreamUrl('https://cdn.example.com/v.m3u8?token=abc&expires=1'),
+        isTrue,
+      );
+      expect(isStreamUrl('https://cdn.example.com/V.M3U8#frag'), isTrue);
+    });
+
+    test('matches by content type when the path has no extension', () {
+      expect(
+        isStreamUrl(
+          'https://cdn.example.com/stream/123',
+          contentType: 'application/vnd.apple.mpegurl',
+        ),
+        isTrue,
+      );
+      expect(
+        isStreamUrl(
+          'https://cdn.example.com/stream/123',
+          contentType: 'application/dash+xml',
+        ),
+        isTrue,
+      );
+    });
+
+    test('ignores ordinary files and pages', () {
+      expect(isStreamUrl('https://cdn.example.com/video.mp4'), isFalse);
+      expect(isStreamUrl('https://example.com/page.html'), isFalse);
+      expect(isStreamUrl('https://example.com/m3u8/info'), isFalse);
+      expect(
+        isStreamUrl('https://example.com/stream', contentType: 'text/html'),
+        isFalse,
+      );
+    });
+  });
+
+  testWidgets('openWebBrowser rejects non-HTTP links without navigating', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => openWebBrowser(
+                    context,
+                    fixture.services,
+                    'ftp://example.com/file',
+                  ),
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      expect(find.text('无法在内置浏览器打开该链接，可复制后重试'), findsOneWidget);
+      expect(find.byType(WebBrowserPage), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      var closed = false;
+      final close = fixture.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 300 && !closed; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await close;
+    }
+  });
+
+  testWidgets('sniffs manifests and hands them to the download dialog', (
+    tester,
+  ) async {
+    final previous = InAppWebViewPlatform.instance;
+    final platform = MockWebPlatform();
+    InAppWebViewPlatform.instance = platform;
+    final fixture = await BrowserUiFixture.create();
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WebBrowserPage(
+            fixture.services,
+            initialUrl: Uri.parse('https://example.test/watch'),
+          ),
+        ),
+      );
+      await tester.pump();
+      final view = platform.views.last;
+      final controller = view.controllerFromPlatform<InAppWebViewController>(
+        platform.controller,
+      );
+      view.params.onWebViewCreated!(controller);
+      await tester.pump();
+      view.params.onLoadStop!(controller, WebUri('https://example.test/watch'));
+      await tester.pump();
+
+      // Resource interception and the JS hook both report manifests.
+      view.params.onLoadResource!(
+        controller,
+        LoadedResource(url: WebUri('https://cdn.example.test/v/index.m3u8')),
+      );
+      platform.controller.handlers['asterSniff']!(
+        ['https://cdn.example.test/v/alt.m3u8'],
+      );
+      await tester.pump();
+      // A non-manifest resource is ignored.
+      view.params.onLoadResource!(
+        controller,
+        LoadedResource(url: WebUri('https://cdn.example.test/v/poster.jpg')),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('web-browser-streams')));
+      await tester.pumpAndSettle();
+      expect(find.text('检测到的视频流'), findsOneWidget);
+      expect(find.text('用文析下载'), findsNWidgets(2));
+
+      await tester.tap(find.text('用文析下载').first);
+      await tester.pumpAndSettle();
+      expect(find.text('新建下载'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('direct-download-url')))
+            .controller!
+            .text,
+        contains('.m3u8'),
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+      var closed = false;
+      final close = fixture.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 300 && !closed; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await close;
+    }
+  });
+}
