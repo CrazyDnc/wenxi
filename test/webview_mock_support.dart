@@ -28,6 +28,15 @@ class MockWebController extends PlatformInAppWebViewController {
   }
 
   @override
+  Future<void> loadUrl({
+    required URLRequest urlRequest,
+    Uri? iosAllowingReadAccessTo,
+    WebUri? allowingReadAccessTo,
+  }) async {
+    url = urlRequest.url ?? url;
+  }
+
+  @override
   void addJavaScriptHandler({
     required String handlerName,
     required JavaScriptHandlerCallback callback,

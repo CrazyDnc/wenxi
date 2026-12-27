@@ -34,6 +34,7 @@ import 'ui/mine_page.dart';
 import 'ui/local_files_page.dart';
 import 'ui/parse_page.dart';
 import 'ui/browser_page.dart';
+import 'ui/web_browser_page.dart';
 import 'ui/resource_home_page.dart';
 import 'ui/search_security_dialog.dart';
 import 'ui/announcements_page.dart';
@@ -1213,6 +1214,15 @@ class _MainShellState extends State<MainShell>
                           titleSpacing: desktopHeader ? 28 : null,
                           toolbarHeight: desktopHeader ? 52 : null,
                           actions: [
+                            IconButton(
+                              key: const Key('open-web-browser'),
+                              tooltip: '浏览器',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => unawaited(
+                                openWebBrowserHome(context, widget.services),
+                              ),
+                              icon: const Icon(CupertinoIcons.globe, size: 21),
+                            ),
                             if (selected == 0)
                               AnimatedBuilder(
                                 animation: widget.services.lan,

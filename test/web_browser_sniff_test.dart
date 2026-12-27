@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:asterlink/main.dart';
 import 'package:asterlink/ui/web_browser_page.dart';
 
 import 'browser_test_support.dart';
@@ -145,6 +146,71 @@ void main() {
             .text,
         contains('.m3u8'),
       );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+      var closed = false;
+      final close = fixture.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 300 && !closed; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await close;
+    }
+  });
+
+  testWidgets('address bar navigates to a typed URL', (tester) async {
+    final previous = InAppWebViewPlatform.instance;
+    final platform = MockWebPlatform();
+    InAppWebViewPlatform.instance = platform;
+    final fixture = await BrowserUiFixture.create();
+    try {
+      await tester.pumpWidget(MaterialApp(home: WebBrowserPage(fixture.services)));
+      await tester.pump();
+      final view = platform.views.last;
+      final controller = view.controllerFromPlatform<InAppWebViewController>(
+        platform.controller,
+      );
+      view.params.onWebViewCreated!(controller);
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const Key('web-browser-address')),
+        'https://video.example.test/watch',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await tester.pump();
+      expect(
+        platform.controller.url.toString(),
+        'https://video.example.test/watch',
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+      await fixture.close();
+    }
+  });
+
+  testWidgets('shell browser button opens the in-app browser', (tester) async {
+    final previous = InAppWebViewPlatform.instance;
+    InAppWebViewPlatform.instance = MockWebPlatform();
+    final fixture = await BrowserUiFixture.create();
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    try {
+      tester.view.physicalSize = const Size(393, 864);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpWidget(AsterLinkApp(fixture.services, initialTab: 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const Key('open-web-browser')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(WebBrowserPage), findsOneWidget);
+      expect(find.byKey(const Key('web-browser-address')), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

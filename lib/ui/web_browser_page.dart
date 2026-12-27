@@ -54,15 +54,23 @@ Future<void> openWebBrowser(
   );
 }
 
+/// Opens the in-app browser at a blank page with the address bar focused, so
+/// the user can type any URL directly (browser as a standalone entry).
+Future<void> openWebBrowserHome(BuildContext context, AppServices services) {
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(builder: (_) => WebBrowserPage(services)),
+  );
+}
+
 class WebBrowserPage extends StatefulWidget {
   const WebBrowserPage(
     this.services, {
     super.key,
-    required this.initialUrl,
+    this.initialUrl,
     this.title,
   });
   final AppServices services;
-  final Uri initialUrl;
+  final Uri? initialUrl;
   final String? title;
 
   @override
@@ -74,13 +82,55 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
   final _streams = <String, SniffedStream>{};
   late String _title = widget.title?.isNotEmpty == true
       ? widget.title!
-      : widget.initialUrl.host;
+      : (widget.initialUrl?.host ?? '浏览器');
+  late final _address = TextEditingController(
+    text: widget.initialUrl?.toString() ?? '',
+  );
+  final _addressFocus = FocusNode();
   Uri? _pageUrl;
   double _progress = 0;
-  bool _loading = true;
+  bool _loading = false;
   bool _canBack = false, _canForward = false;
   String _error = '';
   late final String _userAgent = WebLoginTarget.mobileUserAgent;
+
+  @override
+  void initState() {
+    super.initState();
+    _loading = widget.initialUrl != null;
+    if (widget.initialUrl == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _addressFocus.requestFocus();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _addressFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _navigate(String raw) async {
+    var text = raw.trim();
+    if (text.isEmpty) return;
+    if (!text.contains('://')) text = 'https://$text';
+    final uri = Uri.tryParse(text);
+    if (uri == null ||
+        !uri.hasScheme ||
+        !const {'http', 'https'}.contains(uri.scheme)) {
+      message(context, '请输入有效的 http/https 网址');
+      return;
+    }
+    _addressFocus.unfocus();
+    setState(() {
+      _loading = true;
+      _error = '';
+      _address.text = uri.toString();
+    });
+    await _web?.loadUrl(urlRequest: URLRequest(url: WebUri(uri.toString())));
+  }
 
   InAppWebViewSettings get _settings => InAppWebViewSettings(
     javaScriptEnabled: true,
@@ -155,7 +205,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
       _streams[url] = SniffedStream(
         url: url,
         label: label,
-        referer: referer ?? (_pageUrl ?? widget.initialUrl).toString(),
+        referer: referer ?? (_pageUrl ?? widget.initialUrl)?.toString() ?? '',
         userAgent: _userAgent,
       );
     });
@@ -312,6 +362,47 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
             icon: const Icon(Icons.refresh),
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(48),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('web-browser-address'),
+                    controller: _address,
+                    focusNode: _addressFocus,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.go,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: const TextStyle(fontSize: 14),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '输入网址，回车打开',
+                      prefixIcon: const Icon(Icons.public, size: 18),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                    ),
+                    onSubmitted: _navigate,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: '打开',
+                  onPressed: () => unawaited(_navigate(_address.text)),
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
       body: Column(
         children: [
@@ -335,7 +426,9 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
           Expanded(
             child: InAppWebView(
               key: const ValueKey('web-browser-view'),
-              initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl.toString())),
+              initialUrlRequest: URLRequest(
+                url: WebUri(widget.initialUrl?.toString() ?? 'about:blank'),
+              ),
               initialSettings: _settings,
               initialUserScripts: UnmodifiableListView([
                 UserScript(
@@ -362,6 +455,9 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                   _error = '';
                   _pageUrl = uri;
                 });
+                if (uri != null && uri.toString() != 'about:blank') {
+                  _address.text = uri.toString();
+                }
               },
               onLoadStop: (web, uri) async {
                 if (!mounted) return;
@@ -406,7 +502,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                   initial: url,
                   fileName: request.suggestedFilename ?? '',
                   headers: {
-                    'Referer': (_pageUrl ?? widget.initialUrl).toString(),
+                    'Referer': (_pageUrl ?? widget.initialUrl)?.toString() ?? '',
                     'User-Agent': _userAgent,
                   },
                 );
