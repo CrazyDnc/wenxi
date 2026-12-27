@@ -590,6 +590,9 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
     try {
       selected = await showModalBottomSheet<String>(
         context: context,
+        // Keep the full-screen root overlay despite the tab's embedded
+        // navigator (folder browsing), so sheet sizing stays unchanged.
+        useRootNavigator: true,
         showDragHandle: true,
         isScrollControlled: true,
         constraints: const BoxConstraints(maxWidth: 640),

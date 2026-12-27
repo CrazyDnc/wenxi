@@ -3,8 +3,20 @@ import '../domain/downloads.dart';
 import '../domain/uploads.dart';
 import '../upload/upload_task.dart';
 
+/// Shared shape for navigation activity badges (transfers, archive tasks).
+/// [active] drives the count badge, [progress] the ring (-1 = unknown length),
+/// [completion] increments once when a whole batch finishes successfully.
 @immutable
-class NavigationTransferStatus {
+class NavigationActivityStatus {
+  const NavigationActivityStatus();
+  int get active => 0;
+  int get progress => -1;
+  int get completion => 0;
+  String get description => '';
+}
+
+@immutable
+class NavigationTransferStatus extends NavigationActivityStatus {
   const NavigationTransferStatus({
     this.downloads = 0,
     this.uploads = 0,
@@ -13,8 +25,12 @@ class NavigationTransferStatus {
     this.completion = 0,
   });
 
-  final int downloads, uploads, rapid, progress, completion;
+  final int downloads, uploads, rapid;
+  @override
+  final int progress, completion;
+  @override
   int get active => downloads + uploads + rapid;
+  @override
   String get description => active == 0
       ? ''
       : '${[if (downloads > 0) '$downloads 个下载', if (uploads > 0) '$uploads 个上传', if (rapid > 0) '$rapid 个跨盘任务'].join('，')}正在传输${progress < 0 ? '' : '，本批进度 $progress%'}';

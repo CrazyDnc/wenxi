@@ -6,7 +6,8 @@ import 'navigation_icon.dart';
 import '../download/navigation_transfers.dart';
 
 /// Only this icon listens to queue progress; pages and glass layers stay out of
-/// the transfer notification path.
+/// the transfer notification path. Reused for the「文件」tab with an archive
+/// activity status, so extraction/compression gets the same ring and badge.
 class NavigationTransferIcon extends StatefulWidget {
   const NavigationTransferIcon({
     super.key,
@@ -14,11 +15,13 @@ class NavigationTransferIcon extends StatefulWidget {
     required this.color,
     this.size = 25,
     this.transfers,
+    this.completedLabel = '本次传输已完成',
   });
   final String asset;
   final Color color;
   final double size;
-  final ValueListenable<NavigationTransferStatus>? transfers;
+  final ValueListenable<NavigationActivityStatus>? transfers;
+  final String completedLabel;
 
   @override
   State<NavigationTransferIcon> createState() => _NavigationTransferIconState();
@@ -33,8 +36,8 @@ class _NavigationTransferIconState extends State<NavigationTransferIcon>
     animationBehavior: AnimationBehavior.preserve,
   );
   int _lastCompletion = 0;
-  NavigationTransferStatus get _status =>
-      widget.transfers?.value ?? const NavigationTransferStatus();
+  NavigationActivityStatus get _status =>
+      widget.transfers?.value ?? const NavigationActivityStatus();
 
   @override
   void initState() {
@@ -87,7 +90,7 @@ class _NavigationTransferIconState extends State<NavigationTransferIcon>
             ? math.sin(math.pi * (_completion.value / .3).clamp(0, 1))
             : 0.0;
         return Semantics(
-          value: completed ? '本次传输已完成' : status.description,
+          value: completed ? widget.completedLabel : status.description,
           child: SizedBox.square(
             dimension: widget.size,
             child: Stack(

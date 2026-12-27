@@ -566,4 +566,42 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'Archive concurrency validates, persists and drives the archive queue',
+    (tester) async {
+      final (services, _) = await render(tester, tab: 3);
+      expect(services.settings.archiveConcurrent, 2);
+      expect(services.archives.concurrency, 2);
+      await tester.scrollUntilVisible(
+        find.text('同时解压/压缩任务数'),
+        250,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const PageStorageKey('mine')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tap(tester, find.text('同时解压/压缩任务数'));
+      final input = find.byKey(const Key('archive-concurrency-input'));
+      final save = find.byKey(const Key('archive-concurrency-save'));
+      for (final value in ['0', '9']) {
+        await tester.enterText(input, value);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.text('请输入 1–8 之间的整数'), findsOneWidget);
+        expect(services.settings.archiveConcurrent, 2);
+      }
+      await tester.enterText(input, '4');
+      await tester.tap(save);
+      await waitFor(tester, () => services.settings.archiveConcurrent == 4);
+      expect(services.archives.concurrency, 4);
+      expect(
+        services.store.data.obj('settings').integer('archiveConcurrent'),
+        4,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

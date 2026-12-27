@@ -3,13 +3,30 @@ import 'package:flutter/material.dart';
 import '../app_services.dart';
 import 'downloads_page.dart';
 import 'common.dart';
+import 'tab_navigator_observer.dart';
 import 'transfer_overlay_control.dart';
 import 'uploads_page.dart';
 
 class TransfersPage extends StatefulWidget {
-  const TransfersPage(this.services, {super.key, this.active = true});
+  const TransfersPage(
+    this.services, {
+    super.key,
+    this.active = true,
+    this.onFolderDepthChanged,
+    this.navigatorKey,
+  });
   final AppServices services;
   final bool active;
+
+  /// Reports how many routes are pushed above the transfer list inside the
+  /// tab (download folder views, previews, …), so the shell can hide its own
+  /// app bar and keep the navigation visible while browsing.
+  final ValueChanged<int>? onFolderDepthChanged;
+
+  /// Optional key owned by the shell so system back can be forwarded into
+  /// the embedded folder view instead of leaving the tab.
+  final GlobalKey<NavigatorState>? navigatorKey;
+
   @override
   State<TransfersPage> createState() => _TransfersPageState();
 }
@@ -17,6 +34,14 @@ class TransfersPage extends StatefulWidget {
 class _TransfersPageState extends State<TransfersPage> {
   AppServices get services => widget.services;
   bool _downloadSelecting = false;
+  final _ownNavigatorKey = GlobalKey<NavigatorState>();
+  GlobalKey<NavigatorState> get _navigatorKey =>
+      widget.navigatorKey ?? _ownNavigatorKey;
+  late final TabNavigatorObserver _observer = TabNavigatorObserver((depth) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onFolderDepthChanged?.call(depth);
+    });
+  });
 
   void _selectionChanged(bool value) {
     if (mounted && value != _downloadSelecting) {
@@ -25,7 +50,14 @@ class _TransfersPageState extends State<TransfersPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+  Widget build(BuildContext context) => Navigator(
+    key: _navigatorKey,
+    observers: [_observer],
+    onGenerateRoute: (settings) =>
+        MaterialPageRoute<void>(settings: settings, builder: (_) => _root()),
+  );
+
+  Widget _root() => ValueListenableBuilder<int>(
     valueListenable: services.transferTab,
     builder: (context, value, _) {
       final tab = value == 0 ? 0 : 1;

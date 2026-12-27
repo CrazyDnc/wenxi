@@ -46,6 +46,7 @@ class AppSettings {
     this.threads = 64,
     this.concurrent = 3,
     this.crossTransferConcurrent = 3,
+    this.archiveConcurrent = 2,
     this.retries = defaultDownloadRetries,
     this.speedLimit = 0,
     this.btUploadLimit = 512 * 1024,
@@ -75,12 +76,14 @@ class AppSettings {
   static const maxFontScalePercent = 180;
   static const maxConcurrentDownloads = 32;
   static const maxConcurrentCrossTransfers = 8;
+  static const maxArchiveConcurrency = 8;
   static const quarkDirectConnectionPolicyVersion = 1;
   static bool needsQuarkDirectConnectionMigration(Json settings) =>
       settings.integer('quarkDirectConnectionPolicy') <
       quarkDirectConnectionPolicyVersion;
   final int threads, concurrent, retries, speedLimit;
   final int crossTransferConcurrent;
+  final int archiveConcurrent;
   final int btUploadLimit;
   final Map<String, int> threadOverrides;
   final GitHubAcceleration githubAcceleration;
@@ -180,6 +183,7 @@ class AppSettings {
     'threads': threads,
     'concurrent': concurrent,
     'crossTransferConcurrent': crossTransferConcurrent,
+    'archiveConcurrent': archiveConcurrent,
     'retries': retries,
     'downloadRetryPolicy': 1,
     'speedLimit': speedLimit,
@@ -223,6 +227,9 @@ class AppSettings {
     crossTransferConcurrent: j
         .integer('crossTransferConcurrent', 3)
         .clamp(1, maxConcurrentCrossTransfers),
+    archiveConcurrent: j
+        .integer('archiveConcurrent', 2)
+        .clamp(1, maxArchiveConcurrency),
     // Adopt the former default once; later explicit choices persist.
     retries:
         j.integer('downloadRetryPolicy') < 1 &&

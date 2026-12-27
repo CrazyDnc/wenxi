@@ -775,3 +775,68 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   `SHA256SUMS.txt` 一致；含上述四个队列标记。Sideloadly installations id 24
   （ipa_id 22）：03:23:22 创建、03:23:55 完成，`last_error` 空、`failures_count=0`。
   手机端界面仍待用户确认。
+
+### 2026-12-27：归档多并发、批量一次密码、传输文件夹内嵌与「文件」导航进度
+
+- **多并发**：`ArchiveQueue` 由单跑改为可配并发（`concurrency`，构造默认 1 保持既有测试语义；
+  `AppServices` 从 `AppSettings.archiveConcurrent` 注入，默认 2、上限 8）。调度按 FIFO 补齐
+  空闲槽位；取消按任务映射到各自 worker 的 cancel，不再共享单一 `_cancelRunning`。调低并发
+  不打断已开始任务。同一任务取消后立即重试时，等旧 worker 的 future 结束（staging 清理完）
+  才启动新一轮，保留原「迟到取消异常不覆盖新状态」的竞态保护。`close()` 取消并等待全部
+  并行 worker。设置入口：「我的 › 下载设置 › 同时解压/压缩任务数」，对话框复用
+  `_ConcurrencyDialog`（泛化为 title/label/prefix/maximum/note 参数），持久化 `archiveConcurrent`。
+- **批量解压一次密码**：`_extractSelected` 先对选中项做 ZIP/DZIP 头预检
+  （`detectArchiveFormat` + `inspectArchive`，tar 无密码不预检），有加密包时只弹一次
+  「批量解压」密码框，密码用于全部加密包；取消则整批不入队。密码框改为返回
+  `_ArchivePasswordResult(password, applyToAll)`；自动弹框/任务清单弹框传入队列，
+  「同时用于其他 N 个等待密码的任务」复选框随队列实时显示（并行 worker 先后进入
+  `needsPassword` 也能覆盖），提交时快照其余等待任务一并 `setPassword`。
+- **传输 tab 文件夹内嵌**：`TransfersPage` 包内嵌 `Navigator`（与网盘 tab 同构），
+  文件夹任务详情（`DownloadsPage._folder` + `PageFrame`）、页内播放/预览、上传目标目录
+  都在 tab 内 push；`MainShell` 记录深度，深度>0 时隐藏外壳 AppBar、系统返回转发给内嵌
+  Navigator；`requestDownloadManager` 跳转先把内嵌栈退回列表。深度观察器抽为共享
+  `TabNavigatorObserver`（`lib/ui/tab_navigator_observer.dart`），网盘页改用同一实现。
+  文件页目录浏览本就是页内切换；文件页预览/播放、解析转存、收藏与设置子页仍走全屏路由
+  （沿用 2026-12-26 的取舍）。
+  下载/上传详情 bottom sheet 显式 `useRootNavigator: true`：`showModalBottomSheet` 默认
+  用最近 Navigator，内嵌后会把 sheet 限高到 tab 区域导致按钮落到折叠线以下（基线对照发现
+  的回归，已修）；sheet 属瞬态浮层，保留全屏根浮层布局。
+- **「文件」导航进度**：`NavigationActivityStatus` 基类（active/progress/completion/
+  description）+ `NavigationArchiveStatus`/`NavigationArchives`（`lib/archive/
+  navigation_archives.dart`）观察队列：运行/等待/需要密码计入角标，运行中任务字节聚合为
+  环形进度，整批全部成功才脉冲完成。`NavigationTransferIcon` 泛化接受
+  `ValueListenable<NavigationActivityStatus>` 与 `completedLabel`，「文件」项复用同一环形
+  图标；`AppNavigation`/`LiquidBottomNavigation` 增加 `archives` 参数，`MainShell` 传入
+  `services.navigationArchives`。队列条在多任务并行时追加「并行 N 个」。
+- 测试：`archive_queue_test` 新增并发/单任务取消/并发升降/close 全取消 4 例；
+  新增 `transfers_tab_navigation_test`（手机底部导航与桌面侧栏下文件夹内嵌、返回、通知跳转
+  回列表）、`navigation_archives_test`（状态聚合/失败不脉冲/密码计数/文件图标环形与角标）；
+  `local_files_archive_queue_ui_test` 新增批量一次密码、错密码一次重试全部 2 例并适配预检
+  等待；`settings_controls_widget_test` 新增归档并发校验/持久化/驱动队列用例。
+
+#### 2026-12-27 验证记录（Linux 容器，Flutter 3.41.4 / Dart 3.11.1）
+
+- 环境：容器 `asterlink-flutter`，`--concurrency 1 --timeout 120s`。2 核容器并发跑两个重套件
+  会持续满载挂起（本轮两次复现），串行后稳定；日志在 `.local/test-logs-20261227/`。
+- 新增/更新套件通过：`archive_queue_test` 15（含 4 个新并发例）、`navigation_archives_test` 4、
+  `transfers_tab_navigation_test` 2、`local_files_archive_queue_ui_test` 8（含 2 个批量密码例）、
+  `settings_controls_widget_test` 的归档并发例（全文件 12 通过 + 1 个已知存量失败）。
+- 相关回归通过：`local_files_page_test` 9、`local_files_operations_widget_test` 8（~1）、
+  `local_files_archive_actions_test` 5、`archive_extract_dialog_test` 2、
+  `cloud_tab_navigation_test` 3、`download_file_actions_widget_test` 9、`uploads_page_test` 17、
+  `rapid_transfers_widget_test` 12、`startup_performance_test` 9（~6）、`widget_test` 65、
+  `liquid_navigation_test` 18、`resource_search_widget_test` 102（含底部导航 golden，确认
+  「文件」图标 idle 态与原渲染像素一致）。
+- 基线对照（worktree `.local/baseline-wt` @ HEAD `2e28777`，`pub get --offline --enforce-lockfile`，
+  image 4.10.1）：`download_selection_test` 改动前后失败集合完全一致（7 个：selection-return /
+  selection-layout golden 为跨平台字体差异，desktop copy/move 依赖 `Platform.isWindows` 在
+  Linux 恒 false）；`background_page_test` 4 个 pumpAndSettle 超时基线同样失败；
+  `settings_controls_widget_test` 的 mine-phone-dark-large 基线同样失败。均非本轮引入。
+- 基线对照发现的唯一真回归：内嵌 Navigator 后 `showModalBottomSheet` 默认落到 tab 内浮层，
+  详情 sheet 被限高、移除记录按钮落到折叠线以下（「failed open exposes record removal」用例）。
+  下载/上传详情 sheet 加 `useRootNavigator: true` 后单例与全量重跑通过
+  （`download_selection_test` +40 ~1 -7，与基线一致）。
+- `python3 tool/verify.py source` 通过（公开文件、版本、文档链接、57 个 Python 工具测试、
+  全仓 `flutter analyze --no-pub` 无问题；首轮因新测试 unused import 失败，移除后通过）。
+- 未做：`tool/verify.py full` 全量回归、四端真机手工走查、出包安装（本轮未要求）。
+  并发解压/压缩的实机性能、批量密码在真实加密样本上的体验需在目标设备另验。

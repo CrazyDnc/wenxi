@@ -24,6 +24,7 @@ class LiquidBottomNavigation extends StatefulWidget {
     this.destinationIds,
     this.allowReselect = false,
     this.transfers,
+    this.archives,
   }) : assert(destinations.length > 1),
        assert(
          destinationIds == null || destinationIds.length == destinations.length,
@@ -36,6 +37,7 @@ class LiquidBottomNavigation extends StatefulWidget {
   final List<int>? destinationIds;
   final bool allowReselect;
   final ValueListenable<NavigationTransferStatus>? transfers;
+  final ValueListenable<NavigationActivityStatus>? archives;
 
   @override
   State<LiquidBottomNavigation> createState() => _LiquidBottomNavigationState();
@@ -491,6 +493,11 @@ class _LiquidBottomNavigationState extends State<LiquidBottomNavigation>
                                                       '传输'
                                                   ? widget.transfers
                                                   : null,
+                                              archives:
+                                                  widget.destinations[i].$1 ==
+                                                      '文件'
+                                                  ? widget.archives
+                                                  : null,
                                               transfer:
                                                   widget.destinations[i].$1 ==
                                                   '传输',
@@ -544,11 +551,13 @@ class _NavigationTabContent extends StatefulWidget {
     required this.pressed,
     required this.transfer,
     this.transfers,
+    this.archives,
   });
   final String label, asset;
   final Color color;
   final bool selected, pressed, transfer;
   final ValueListenable<NavigationTransferStatus>? transfers;
+  final ValueListenable<NavigationActivityStatus>? archives;
   @override
   State<_NavigationTabContent> createState() => _NavigationTabContentState();
 }
@@ -608,6 +617,13 @@ class _NavigationTabContentState extends State<_NavigationTabContent>
                         asset: widget.asset,
                         color: color!,
                         transfers: widget.transfers,
+                      )
+                    : widget.label == '文件'
+                    ? NavigationTransferIcon(
+                        asset: widget.asset,
+                        color: color!,
+                        transfers: widget.archives,
+                        completedLabel: '解压/压缩已完成',
                       )
                     : NavigationIcon(asset: widget.asset, color: color!),
               ),

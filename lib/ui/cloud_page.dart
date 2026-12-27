@@ -12,6 +12,7 @@ import 'app_context_menu.dart';
 import 'app_popup_menu.dart';
 import 'login_page.dart';
 import 'parse_page.dart';
+import 'tab_navigator_observer.dart';
 
 Color quotaColor(int used, int total) {
   final ratio = total > 0 ? used / total : 0.0;
@@ -67,44 +68,12 @@ class CloudPage extends StatefulWidget {
   State<CloudPage> createState() => _CloudPageState();
 }
 
-class _CloudNavigatorObserver extends NavigatorObserver {
-  _CloudNavigatorObserver(this.onDepthChanged);
-  final ValueChanged<int> onDepthChanged;
-  int _depth = 0;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (previousRoute != null) {
-      _depth++;
-      onDepthChanged(_depth);
-    }
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (_depth > 0) {
-      _depth--;
-      onDepthChanged(_depth);
-    }
-  }
-
-  @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (previousRoute != null && _depth > 0) {
-      _depth--;
-      onDepthChanged(_depth);
-    }
-  }
-}
-
 class _CloudPageState extends State<CloudPage> {
   AppServices get services => widget.services;
   final _ownNavigatorKey = GlobalKey<NavigatorState>();
   GlobalKey<NavigatorState> get _navigatorKey =>
       widget.navigatorKey ?? _ownNavigatorKey;
-  late final _CloudNavigatorObserver _observer = _CloudNavigatorObserver((
-    depth,
-  ) {
+  late final TabNavigatorObserver _observer = TabNavigatorObserver((depth) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onBrowserDepthChanged?.call(depth);
     });
@@ -204,11 +173,13 @@ class _CloudPageState extends State<CloudPage> {
                         const Text('暂未显示任何网盘'),
                         const SizedBox(height: 12),
                         OutlinedButton.icon(
-                          onPressed: () => _navigatorKey.currentState!.push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => CloudListSettingsPage(services),
-                            ),
-                          ),
+                          onPressed: () =>
+                              _navigatorKey.currentState!.push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      CloudListSettingsPage(services),
+                                ),
+                              ),
                           icon: const Icon(CupertinoIcons.slider_horizontal_3),
                           label: const Text('排序与隐藏'),
                         ),

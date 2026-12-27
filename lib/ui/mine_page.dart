@@ -458,6 +458,14 @@ class MinePage extends StatelessWidget {
     ),
     _tile(
       context,
+      CupertinoIcons.archivebox,
+      '同时解压/压缩任务数',
+      '文件页归档任务并行数，其余自动排队',
+      () => editArchiveConcurrency(context, services),
+      value: '${settings.archiveConcurrent} 个',
+    ),
+    _tile(
+      context,
       CupertinoIcons.folder,
       '下载保存目录',
       settings.destination ?? '系统下载目录',

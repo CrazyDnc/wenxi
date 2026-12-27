@@ -207,9 +207,10 @@ void main() {
         await tester.pumpAndSettle();
       }
       await tester.tap(find.byKey(const Key('local-files-extract-selected')));
-      await tester.pump();
-
       final queue = fixture.services.archives;
+      // Batch extraction preflights archive headers before enqueueing.
+      await _waitFor(tester, () => queue.tasks.length == 2);
+      await tester.pump();
       expect(queue.tasks, hasLength(2));
       expect(
         queue.tasks.every((task) => task.kind == ArchiveTaskKind.extract),
@@ -340,4 +341,167 @@ void main() {
       }
     },
   );
+
+  testWidgets('batch extract asks one password for all encrypted archives', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = await tester.runAsync(() => _savedDirectory(fixture));
+      final directory = saved!;
+      await tester.runAsync(() async {
+        await File(p.join(directory.path, 'a.zip')).writeAsBytes(
+          testZipBytes([('a.txt', utf8.encode('alpha'))], password: 'secret'),
+          flush: true,
+        );
+        await File(p.join(directory.path, 'b.zip')).writeAsBytes(
+          testZipBytes([('b.txt', utf8.encode('beta'))], password: 'secret'),
+          flush: true,
+        );
+      });
+      await _pumpPage(tester, fixture, waitFor: 'b.zip');
+
+      await tester.longPress(find.byKey(const ValueKey('local-file-a.zip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('local-file-b.zip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('local-files-extract-selected')));
+
+      // Preflight reads the archive headers, then a single password dialog
+      // covers every encrypted archive in the batch.
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const Key('local-files-archive-password'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(find.text('批量解压'), findsOneWidget);
+      expect(find.textContaining('2 个已加密'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('local-files-archive-password')),
+        'secret',
+      );
+      await tester.tap(
+        find.byKey(const Key('local-files-archive-password-submit')),
+      );
+
+      final queue = fixture.services.archives;
+      await _waitFor(tester, () => queue.tasks.length == 2);
+      await _waitFor(
+        tester,
+        () =>
+            queue.tasks.every((task) => task.status == ArchiveTaskStatus.done),
+      );
+      await tester.pump();
+      expect(
+        await tester.runAsync(
+          () => File(p.join(directory.path, 'a', 'a.txt')).readAsString(),
+        ),
+        'alpha',
+      );
+      expect(
+        await tester.runAsync(
+          () => File(p.join(directory.path, 'b', 'b.txt')).readAsString(),
+        ),
+        'beta',
+      );
+      // No per-task password prompts after the shared batch password.
+      expect(
+        find.byKey(const Key('local-files-archive-password')),
+        findsNothing,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('a wrong batch password is retried once for all waiting tasks', (
+    tester,
+  ) async {
+    final fixture = await BrowserUiFixture.create();
+    try {
+      final saved = await tester.runAsync(() => _savedDirectory(fixture));
+      final directory = saved!;
+      await tester.runAsync(() async {
+        await File(p.join(directory.path, 'a.zip')).writeAsBytes(
+          testZipBytes([('a.txt', utf8.encode('alpha'))], password: 'secret'),
+          flush: true,
+        );
+        await File(p.join(directory.path, 'b.zip')).writeAsBytes(
+          testZipBytes([('b.txt', utf8.encode('beta'))], password: 'secret'),
+          flush: true,
+        );
+      });
+      await _pumpPage(tester, fixture, waitFor: 'b.zip');
+
+      await tester.longPress(find.byKey(const ValueKey('local-file-a.zip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('local-file-b.zip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('local-files-extract-selected')));
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const Key('local-files-archive-password'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.enterText(
+        find.byKey(const Key('local-files-archive-password')),
+        'wrong',
+      );
+      await tester.tap(
+        find.byKey(const Key('local-files-archive-password-submit')),
+      );
+
+      final queue = fixture.services.archives;
+      await _waitFor(
+        tester,
+        () => queue.tasks.length == 2 && queue.passwordCount == 2,
+      );
+      // The auto prompt offers to reuse the retry password for every task
+      // that is waiting, even if it opened before the second worker failed.
+      await _waitFor(
+        tester,
+        () => find
+            .byKey(const Key('local-files-archive-password-apply-all'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.enterText(
+        find.byKey(const Key('local-files-archive-password')),
+        'secret',
+      );
+      await tester.tap(
+        find.byKey(const Key('local-files-archive-password-submit')),
+      );
+      await _waitFor(
+        tester,
+        () =>
+            queue.tasks.every((task) => task.status == ArchiveTaskStatus.done),
+      );
+      await tester.pump();
+      expect(
+        await tester.runAsync(
+          () => File(p.join(directory.path, 'a', 'a.txt')).readAsString(),
+        ),
+        'alpha',
+      );
+      expect(
+        await tester.runAsync(
+          () => File(p.join(directory.path, 'b', 'b.txt')).readAsString(),
+        ),
+        'beta',
+      );
+      expect(
+        find.byKey(const Key('local-files-archive-password')),
+        findsNothing,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
 }

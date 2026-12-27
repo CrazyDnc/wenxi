@@ -382,4 +382,157 @@ void main() {
       );
     },
   );
+
+  test(
+    'concurrency runs several tasks at once and keeps FIFO start order',
+    () async {
+      final started = <String>[];
+      final gates = <String, Completer<ArchiveTaskOutcome>>{};
+      final queue = ArchiveQueue(
+        concurrency: 2,
+        run: (task, progress, onCancel) {
+          started.add(task.name);
+          final gate = Completer<ArchiveTaskOutcome>();
+          gates[task.name] = gate;
+          return gate.future;
+        },
+      );
+      addTearDown(queue.dispose);
+
+      final a = queue.addExtract('/tmp/a.zip');
+      final b = queue.addCompress('/tmp/b', ArchiveFormat.zip);
+      final c = queue.addExtract('/tmp/c.zip');
+      await _settle();
+      expect(started, ['a.zip', 'b']);
+      expect(a.status, ArchiveTaskStatus.running);
+      expect(b.status, ArchiveTaskStatus.running);
+      expect(c.status, ArchiveTaskStatus.queued);
+      expect(queue.runningCount, 2);
+
+      gates['a.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/a'));
+      await _settle();
+      expect(started, ['a.zip', 'b', 'c.zip']);
+      expect(c.status, ArchiveTaskStatus.running);
+      expect(b.status, ArchiveTaskStatus.running);
+
+      gates['b']!.complete(const ArchiveTaskOutcome(path: '/tmp/b.zip'));
+      gates['c.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/c'));
+      await _waitForIdle(queue);
+      expect(queue.activeCount, 0);
+    },
+  );
+
+  test(
+    'canceling one running task does not stop its parallel sibling',
+    () async {
+      final started = <String>[];
+      final gates = <String, Completer<ArchiveTaskOutcome>>{};
+      final canceled = <String>[];
+      final queue = ArchiveQueue(
+        concurrency: 2,
+        run: (task, progress, onCancel) {
+          started.add(task.name);
+          final gate = Completer<ArchiveTaskOutcome>();
+          gates[task.name] = gate;
+          onCancel(() {
+            canceled.add(task.name);
+            gate.completeError(const ArchiveExtractionCancelled());
+          });
+          return gate.future;
+        },
+      );
+      addTearDown(queue.dispose);
+
+      final a = queue.addExtract('/tmp/a.zip');
+      final b = queue.addExtract('/tmp/b.zip');
+      final c = queue.addExtract('/tmp/c.zip');
+      await _settle();
+      expect(started, ['a.zip', 'b.zip']);
+
+      queue.cancel(a.id);
+      await _settle();
+      expect(canceled, ['a.zip']);
+      expect(a.status, ArchiveTaskStatus.canceled);
+      expect(b.status, ArchiveTaskStatus.running);
+      // The freed slot picks up the next queued task.
+      expect(started, ['a.zip', 'b.zip', 'c.zip']);
+      expect(c.status, ArchiveTaskStatus.running);
+
+      gates['b.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/b'));
+      gates['c.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/c'));
+      await _waitForIdle(queue);
+      expect(b.status, ArchiveTaskStatus.done);
+      expect(c.status, ArchiveTaskStatus.done);
+    },
+  );
+
+  test(
+    'raising concurrency starts waiting tasks; lowering lets runners finish',
+    () async {
+      final started = <String>[];
+      final gates = <String, Completer<ArchiveTaskOutcome>>{};
+      final queue = ArchiveQueue(
+        run: (task, progress, onCancel) {
+          started.add(task.name);
+          final gate = Completer<ArchiveTaskOutcome>();
+          gates[task.name] = gate;
+          return gate.future;
+        },
+      );
+      addTearDown(queue.dispose);
+
+      final a = queue.addExtract('/tmp/a.zip');
+      final b = queue.addExtract('/tmp/b.zip');
+      final c = queue.addExtract('/tmp/c.zip');
+      await _settle();
+      expect(started, ['a.zip']);
+
+      queue.concurrency = 3;
+      await _settle();
+      expect(started, ['a.zip', 'b.zip', 'c.zip']);
+
+      // Lowering the limit does not cancel or pause running workers.
+      queue.concurrency = 1;
+      await _settle();
+      expect(a.status, ArchiveTaskStatus.running);
+      expect(b.status, ArchiveTaskStatus.running);
+      expect(c.status, ArchiveTaskStatus.running);
+
+      gates['a.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/a'));
+      await _settle();
+      // No new task starts while three are still running above the limit.
+      expect(queue.runningCount, 2);
+      gates['b.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/b'));
+      gates['c.zip']!.complete(const ArchiveTaskOutcome(path: '/tmp/c'));
+      await _waitForIdle(queue);
+      expect(queue.activeCount, 0);
+      expect(queue.concurrency, 1);
+    },
+  );
+
+  test('close cancels every parallel worker', () async {
+    final canceled = <String>[];
+    final gates = <String, Completer<ArchiveTaskOutcome>>{};
+    final queue = ArchiveQueue(
+      concurrency: 2,
+      run: (task, progress, onCancel) {
+        final gate = Completer<ArchiveTaskOutcome>();
+        gates[task.name] = gate;
+        onCancel(() {
+          canceled.add(task.name);
+          gate.completeError(const ArchiveExtractionCancelled());
+        });
+        return gate.future;
+      },
+    );
+    queue.addExtract('/tmp/a.zip');
+    queue.addExtract('/tmp/b.zip');
+    queue.addExtract('/tmp/c.zip');
+    await _settle();
+    expect(gates.keys, containsAll(['a.zip', 'b.zip']));
+
+    await queue.close();
+    expect(canceled, containsAll(['a.zip', 'b.zip']));
+    expect(queue.tasks, isEmpty);
+  });
 }

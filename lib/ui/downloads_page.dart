@@ -1860,6 +1860,10 @@ class _DownloadsPageState extends State<DownloadsPage>
     try {
       action = await showModalBottomSheet<String>(
         context: context,
+        // The tab embeds its own navigator for folder browsing; detail sheets
+        // keep using the full-screen root overlay so their layout and reach
+        // are unchanged.
+        useRootNavigator: true,
         showDragHandle: true,
         isScrollControlled: true,
         builder: (context) => SafeArea(

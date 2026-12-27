@@ -325,6 +325,8 @@ class _MainShellState extends State<MainShell>
   double _pageSwipeDistance = 0;
   int _cloudBrowserDepth = 0;
   final _cloudNavigatorKey = GlobalKey<NavigatorState>();
+  int _transferFolderDepth = 0;
+  final _transfersNavigatorKey = GlobalKey<NavigatorState>();
   static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '本地文件', '我的'];
 
   Widget _retainedTab(int index, Widget Function() builder) {
@@ -602,6 +604,9 @@ class _MainShellState extends State<MainShell>
   void _showDownloads() {
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
+    // Jumping to the transfer tab from a notification lands on the list,
+    // not inside a folder view the user opened earlier.
+    _transfersNavigatorKey.currentState?.popUntil((route) => route.isFirst);
     setState(() => selected = 3);
     DiagnosticLog.event('ui.tab', fields: {'tab': 'downloads'});
   }
@@ -1099,6 +1104,7 @@ class _MainShellState extends State<MainShell>
         selectedIndex: selected,
         hideResources: _hideResourceNavigation,
         transfers: widget.services.navigationTransfers,
+        archives: widget.services.navigationArchives,
         rail: rail,
         onSelected: _selectTab,
       );
@@ -1150,64 +1156,67 @@ class _MainShellState extends State<MainShell>
                       : Theme.of(context).brightness == Brightness.dark
                       ? const Color(0xff101012)
                       : const Color(0xfff7f8fb),
-                  appBar: selected == 2 && _cloudBrowserDepth > 0
+                  appBar:
+                      (selected == 2 && _cloudBrowserDepth > 0) ||
+                          (selected == 3 && _transferFolderDepth > 0)
                       ? null
                       : AppBar(
-                    backgroundColor: backgroundSurface(context),
-                    leading: _hiddenResourcePage
-                        ? BackButton(
-                            key: const Key('resource-back-to-parse'),
-                            onPressed: () => _selectTab(0),
-                          )
-                        : null,
-                    title: Text(titles[selected]),
-                    centerTitle: desktopHeader ? false : null,
-                    titleSpacing: desktopHeader ? 28 : null,
-                    toolbarHeight: desktopHeader ? 52 : null,
-                    actions: [
-                      if (selected == 0)
-                        AnimatedBuilder(
-                          animation: widget.services.lan,
-                          builder: (context, _) => Tooltip(
-                            message: '设备互联',
-                            child: TextButton.icon(
-                              key: const Key('parse-device-link'),
-                              onPressed: _showLan,
-                              icon: Badge.count(
-                                count: widget.services.lan.unread,
-                                isLabelVisible: widget.services.lan.unread > 0,
-                                child: const Icon(
-                                  Icons.devices_rounded,
-                                  size: 21,
+                          backgroundColor: backgroundSurface(context),
+                          leading: _hiddenResourcePage
+                              ? BackButton(
+                                  key: const Key('resource-back-to-parse'),
+                                  onPressed: () => _selectTab(0),
+                                )
+                              : null,
+                          title: Text(titles[selected]),
+                          centerTitle: desktopHeader ? false : null,
+                          titleSpacing: desktopHeader ? 28 : null,
+                          toolbarHeight: desktopHeader ? 52 : null,
+                          actions: [
+                            if (selected == 0)
+                              AnimatedBuilder(
+                                animation: widget.services.lan,
+                                builder: (context, _) => Tooltip(
+                                  message: '设备互联',
+                                  child: TextButton.icon(
+                                    key: const Key('parse-device-link'),
+                                    onPressed: _showLan,
+                                    icon: Badge.count(
+                                      count: widget.services.lan.unread,
+                                      isLabelVisible:
+                                          widget.services.lan.unread > 0,
+                                      child: const Icon(
+                                        Icons.devices_rounded,
+                                        size: 21,
+                                      ),
+                                    ),
+                                    label: const Text('互联'),
+                                  ),
                                 ),
                               ),
-                              label: const Text('互联'),
-                            ),
-                          ),
+                            if (selected != 1 && selected != 4)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: selected == 0
+                                    ? AnnouncementButton(
+                                        widget.services.announcements,
+                                      )
+                                    : selected == 5
+                                    ? IconButton(
+                                        key: const Key('mine-donate'),
+                                        tooltip: '打赏作者',
+                                        onPressed: () => _menu('donate'),
+                                        icon: const Icon(CupertinoIcons.gift),
+                                      )
+                                    : AppPopupMenuButton<String>(
+                                        tooltip: '更多操作',
+                                        onSelected: _menu,
+                                        actions: menu,
+                                        icon: CupertinoIcons.ellipsis,
+                                      ),
+                              ),
+                          ],
                         ),
-                      if (selected != 1 && selected != 4)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: selected == 0
-                              ? AnnouncementButton(
-                                  widget.services.announcements,
-                                )
-                              : selected == 5
-                              ? IconButton(
-                                  key: const Key('mine-donate'),
-                                  tooltip: '打赏作者',
-                                  onPressed: () => _menu('donate'),
-                                  icon: const Icon(CupertinoIcons.gift),
-                                )
-                              : AppPopupMenuButton<String>(
-                                  tooltip: '更多操作',
-                                  onSelected: _menu,
-                                  actions: menu,
-                                  icon: CupertinoIcons.ellipsis,
-                                ),
-                        ),
-                    ],
-                  ),
                   body: SafeArea(
                     top: false,
                     bottom: rail,
@@ -1313,6 +1322,16 @@ class _MainShellState extends State<MainShell>
                                       () => TransfersPage(
                                         widget.services,
                                         active: selected == 3,
+                                        navigatorKey: _transfersNavigatorKey,
+                                        onFolderDepthChanged: (depth) {
+                                          if (mounted &&
+                                              depth != _transferFolderDepth) {
+                                            setState(
+                                              () =>
+                                                  _transferFolderDepth = depth,
+                                            );
+                                          }
+                                        },
                                       ),
                                     ),
                                     _retainedTab(
@@ -1335,14 +1354,16 @@ class _MainShellState extends State<MainShell>
                       ),
                     ),
                   ),
-                  bottomNavigationBar:
-                      rail ? null : _navigation(context, rail: false),
+                  bottomNavigationBar: rail
+                      ? null
+                      : _navigation(context, rail: false),
                 );
                 return DesktopMouseBack(
                   child: PopScope(
                     canPop:
                         !_hiddenResourcePage &&
-                        !(selected == 2 && _cloudBrowserDepth > 0),
+                        !(selected == 2 && _cloudBrowserDepth > 0) &&
+                        !(selected == 3 && _transferFolderDepth > 0),
                     onPopInvokedWithResult: (didPop, _) {
                       if (didPop) return;
                       if (_hiddenResourcePage) {
@@ -1352,6 +1373,9 @@ class _MainShellState extends State<MainShell>
                         // it to the embedded cloud browser so directory and
                         // selection state unwind before leaving the tab.
                         _cloudNavigatorKey.currentState?.maybePop();
+                      } else if (selected == 3 && _transferFolderDepth > 0) {
+                        // Same for the embedded download folder view.
+                        _transfersNavigatorKey.currentState?.maybePop();
                       }
                     },
                     child: rail

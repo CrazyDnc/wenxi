@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../app_services.dart';
 import '../archive/archive_queue.dart';
 import '../archive/archive_format.dart';
+import '../archive/archive_preview.dart';
 import '../core/json.dart';
 import '../data/local_file_operations.dart';
 import '../domain/list_sort.dart';
@@ -261,8 +262,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
       // Folders stay before files, matching the cloud browser convention.
       if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
       if (_sort.isDefault) return byName(a, b);
-      if (_sort.field == 'time' &&
-          (a.modified == null || b.modified == null)) {
+      if (_sort.field == 'time' && (a.modified == null || b.modified == null)) {
         return byName(a, b);
       }
       return compare(a, b);
@@ -530,6 +530,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         ? '需要密码 $passwords 个任务'
         : '$waiting 个归档任务等待中';
     final summaryParts = <String>[
+      if (queue.runningCount > 1) '并行 ${queue.runningCount} 个',
       if (waiting > 0 && (running != null || passwords > 0)) '等待 $waiting',
       if (passwords > 0 && running != null) '需要密码 $passwords',
     ];
@@ -1095,8 +1096,9 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   Future<void> _maybePromptArchivePassword() async {
     if (_passwordPromptOpen || !mounted || !widget.active) return;
+    final queue = widget.services.archives;
     ArchiveTask? pending;
-    for (final task in widget.services.archives.tasks) {
+    for (final task in queue.tasks) {
       if (task.status == ArchiveTaskStatus.needsPassword) {
         pending = task;
         break;
@@ -1106,16 +1108,19 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     final task = pending;
     _passwordPromptOpen = true;
     try {
-      final entered = await showDialog<String>(
+      final entered = await showDialog<_ArchivePasswordResult>(
         context: context,
-        builder: (_) =>
-            _ArchivePasswordDialog(name: task.name, errorText: task.error),
+        builder: (_) => _ArchivePasswordDialog(
+          name: task.name,
+          errorText: task.error,
+          queue: queue,
+        ),
       );
       if (!mounted) return;
       if (entered == null) {
-        widget.services.archives.cancel(task.id);
+        queue.cancel(task.id);
       } else {
-        widget.services.archives.setPassword(task.id, entered);
+        _applyArchivePassword(task, entered);
       }
     } finally {
       _passwordPromptOpen = false;
@@ -1125,13 +1130,34 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   Future<void> _askArchivePassword(ArchiveTask task) async {
     if (!mounted || task.status != ArchiveTaskStatus.needsPassword) return;
-    final entered = await showDialog<String>(
+    final queue = widget.services.archives;
+    final entered = await showDialog<_ArchivePasswordResult>(
       context: context,
-      builder: (_) =>
-          _ArchivePasswordDialog(name: task.name, errorText: task.error),
+      builder: (_) => _ArchivePasswordDialog(
+        name: task.name,
+        errorText: task.error,
+        queue: queue,
+      ),
     );
     if (!mounted || entered == null) return;
-    widget.services.archives.setPassword(task.id, entered);
+    _applyArchivePassword(task, entered);
+  }
+
+  void _applyArchivePassword(ArchiveTask task, _ArchivePasswordResult entered) {
+    final queue = widget.services.archives;
+    queue.setPassword(task.id, entered.password);
+    if (!entered.applyToAll) return;
+    // Snapshot first: setPassword moves tasks to the end of the live list.
+    final others = queue.tasks
+        .where(
+          (other) =>
+              other.id != task.id &&
+              other.status == ArchiveTaskStatus.needsPassword,
+        )
+        .toList(growable: false);
+    for (final other in others) {
+      queue.setPassword(other.id, entered.password);
+    }
   }
 
   Future<void> _showArchiveTasks() async {
@@ -1191,7 +1217,47 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     final entries = _selectedArchiveEntries;
     if (entries.isEmpty) return;
     final skipped = _selectedEntries.length - entries.length;
-    _enqueueExtract(entries);
+    // Preflight only ZIP/DZIP headers (cheap central-directory reads): one
+    // password prompt covers every encrypted archive in the batch. TAR cannot
+    // be encrypted; unreadable files surface their error when the task runs.
+    final encrypted = <String>{};
+    await busy(context, () async {
+      for (final entry in entries) {
+        try {
+          final format = await detectArchiveFormat(entry.path);
+          if (format != ArchiveFormat.zip && format != ArchiveFormat.dzip) {
+            continue;
+          }
+          if ((await inspectArchive(entry.path)).encrypted) {
+            encrypted.add(entry.path);
+          }
+        } catch (_) {
+          // The task itself reports corrupt or unsupported archives.
+        }
+      }
+    }, label: '正在检查压缩包…');
+    if (!mounted) return;
+    String? password;
+    if (encrypted.isNotEmpty) {
+      final entered = await showDialog<_ArchivePasswordResult>(
+        context: context,
+        builder: (_) => _ArchivePasswordDialog(
+          name: '${entries.length} 个压缩包',
+          title: '批量解压',
+          description:
+              '其中 ${encrypted.length} 个已加密。只需输入一次密码，将用于本次全部加密压缩包；个别密码不同的包稍后可单独重试。',
+        ),
+      );
+      if (!mounted || entered == null) return;
+      password = entered.password;
+    }
+    final queue = widget.services.archives;
+    for (final entry in entries) {
+      queue.addExtract(
+        entry.path,
+        password: encrypted.contains(entry.path) ? password : null,
+      );
+    }
     _finishBatchOperation();
     message(
       context,
@@ -1998,11 +2064,29 @@ class _ArchiveCompressionDialogState extends State<_ArchiveCompressionDialog> {
   }
 }
 
+class _ArchivePasswordResult {
+  const _ArchivePasswordResult(this.password, this.applyToAll);
+  final String password;
+  final bool applyToAll;
+}
+
 class _ArchivePasswordDialog extends StatefulWidget {
-  const _ArchivePasswordDialog({required this.name, this.errorText});
+  const _ArchivePasswordDialog({
+    required this.name,
+    this.errorText,
+    this.title = '压缩包已加密',
+    String? description,
+    this.queue,
+  }) : description = description ?? '$name 需要密码才能解压。';
 
   final String name;
   final String? errorText;
+  final String title, description;
+
+  /// When provided, the dialog offers to reuse the entered password for the
+  /// other tasks currently waiting for one. The count is live: parallel
+  /// workers may reach `needsPassword` while the dialog is already open.
+  final ArchiveQueue? queue;
 
   @override
   State<_ArchivePasswordDialog> createState() => _ArchivePasswordDialogState();
@@ -2011,6 +2095,7 @@ class _ArchivePasswordDialog extends StatefulWidget {
 class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
   final _password = TextEditingController();
   String? _error;
+  bool _applyToAll = true;
 
   @override
   void initState() {
@@ -2030,20 +2115,20 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
       setState(() => _error = '请输入密码');
       return;
     }
-    Navigator.pop(context, value);
+    Navigator.pop(context, _ArchivePasswordResult(value, _applyToAll));
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('压缩包已加密'),
+      title: Text(widget.title),
       content: SizedBox(
         width: 320,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('${widget.name} 需要密码才能解压。'),
+            Text(widget.description),
             const SizedBox(height: 12),
             TextField(
               key: const Key('local-files-archive-password'),
@@ -2057,6 +2142,27 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
                 border: const OutlineInputBorder(),
               ),
             ),
+            if (widget.queue != null)
+              AnimatedBuilder(
+                animation: widget.queue!,
+                builder: (context, _) {
+                  final others = widget.queue!.passwordCount - 1;
+                  if (others <= 0) return const SizedBox.shrink();
+                  return CheckboxListTile(
+                    key: const Key('local-files-archive-password-apply-all'),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    title: Text(
+                      '同时用于其他 $others 个等待密码的任务',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    value: _applyToAll,
+                    onChanged: (value) =>
+                        setState(() => _applyToAll = value ?? false),
+                  );
+                },
+              ),
           ],
         ),
       ),

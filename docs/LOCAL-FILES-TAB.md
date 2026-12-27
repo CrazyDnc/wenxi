@@ -150,23 +150,36 @@
 ## 归档任务队列
 
 - `AppServices.archives` 是 `ArchiveQueue`（`lib/archive/archive_queue.dart`）：App 级 FIFO，
-  同一时刻只跑一个解压或压缩任务；页面切换/离开文件页不取消，App 关闭时 `close()` 取消并等
-  worker 清理。队列只在内存中，App 被杀后不恢复（与既有的无后台/无重启恢复边界一致）。
+  按「同时解压/压缩任务数」并行执行（默认 2，上限 8），其余排队；页面切换/离开文件页不取消，
+  App 关闭时 `close()` 取消并等全部 worker 清理。队列只在内存中，App 被杀后不恢复（与既有的
+  无后台/无重启恢复边界一致）。并发数在「我的 › 下载设置 › 同时解压/压缩任务数」修改，持久化
+  在状态存储 `archiveConcurrent`；调低上限不打断已开始的任务，它们继续完成，空出的槽位不再补新任务。
+  取消只停止对应任务的 worker，不影响并行中的其他任务；同一任务被取消后重试时，会等旧 worker
+  清理完 staging 再启动新一轮，避免迟到的取消异常覆盖新状态。
 - 任务状态：`queued → running → done | failed | canceled`；`needsPassword` 不占执行槽位——
   队列跳过它继续下一个已就绪任务，用户输入密码后把该任务移回队尾。一个任务失败不影响后续；
   失败或已取消任务可“重试”，重放时重新预检、重新算 ` (2)` 目标名。排队中/运行中/需要密码
   的任务可取消，已完成/失败/已取消可移除或“清除已完成”。
 - 入队：行菜单解压/压缩入队一个；多选底部“压缩”对每个选中项各建一个压缩任务（同一格式），
-  “解压”只对受支持的压缩包入队，普通项跳过并提示数量。目标目录、冲突编号、剩余空间都在任务
-  开始时才确定，串行执行使两个同名输出依次得到 `名字`、`名字 (2)`。
+  “解压”只对受支持的压缩包入队，普通项跳过并提示数量。**批量解压先预检 ZIP/DZIP 的中央目录**
+  （tar 不支持密码，跳过预检）：只要有一个加密包，就只弹一次密码框，输入的密码用于本次全部
+  加密包；个别密码不同的包进入 `needsPassword` 后可单独重试。目标目录、冲突编号、剩余空间都在
+  任务开始时才确定，两个同名输出依次得到 `名字`、`名字 (2)`。
+- 密码框在已有其他任务等待密码时提供「同时用于其他 N 个等待密码的任务」（默认勾选，数量随队列
+  实时变化）：输错一次批量密码后，只需再输一次正确密码即可恢复全部等待任务。
 - 界面：工具栏的时钟按钮（带活动数角标）打开归档任务清单；有活动任务时文件页底部出现队列条，
-  显示当前任务进度、等待数/需要密码数，带取消当前任务和展开清单入口。多选模式下队列条隐藏，
-  让位给六项选择栏，任务继续执行。任务完成后自动刷新当前列表并提示结果。
+  显示当前任务进度、并行数/等待数/需要密码数，带取消当前任务和展开清单入口。多选模式下队列条
+  隐藏，让位给六项选择栏，任务继续执行。任务完成后自动刷新当前列表并提示结果。
+- 导航进度：底部/侧边导航的「文件」与「传输」一样显示环形进度、活动数角标和整批完成脉冲
+  （`NavigationArchives` 观察队列，复用 `NavigationTransferIcon`）；只统计当前批次，移除历史
+  记录不触发完成反馈，批内有失败/取消不脉冲。
 - 密码仅在内存里的任务对象上；任务终态、取消、重试都会清掉。不写日志、不进状态存储。
 - 测试：`test/archive_queue_test.dart`（假执行器覆盖 FIFO/单并发/密码跳过/取消/失败隔离/重试，
-  以及真实 zip/dzip 的队列解压、压缩、同名 ` (2)`、加密重试）；
-  `test/local_files_archive_queue_ui_test.dart`（320pt 单行六项、批量入队、菜单复制、紧凑宽度、
-  队列条与任务清单）；`test/archive_extract_dialog_test.dart` 改为走队列确认流程。
+  多并发/单任务取消/并发升降/关闭全部取消，以及真实 zip/dzip 的队列解压、压缩、同名 ` (2)`、
+  加密重试）；`test/local_files_archive_queue_ui_test.dart`（320pt 单行六项、批量入队、批量解压
+  一次密码、错密码一次重试全部、菜单复制、紧凑宽度、队列条与任务清单）；
+  `test/archive_extract_dialog_test.dart` 改为走队列确认流程；`test/navigation_archives_test.dart`
+  覆盖导航状态与「文件」图标。
 
 ## 安全与边界
 
@@ -190,6 +203,8 @@
 - 归档队列：`lib/archive/archive_queue.dart`（`AppServices.archives`）
 - 跨页面跳转与选择态：`lib/app_services.dart`（`localFilesNavigation`、`localFilesSelection`）、
   `lib/main.dart`
+- 导航活动状态：`lib/download/navigation_transfers.dart`（`NavigationActivityStatus` 基类）、
+  `lib/archive/navigation_archives.dart`、`lib/ui/navigation_transfer_icon.dart`
 - 下载记录路径同步：`lib/download/download_manager.dart`（`retargetSavedPaths`）
 - 测试：`test/local_files_page_test.dart`、`test/local_files_archive_actions_test.dart`、
   `test/local_files_archive_queue_ui_test.dart`、`test/archive_queue_test.dart`、
@@ -213,3 +228,8 @@
   前缀 `bb8cc4af…`，Sideloadly 安装 id 25 成功（无错误）。搜索、排序、内嵌网盘返回链的
   真机手工走查仍待完成；单元/控件测试与 `verify.py source` 已在 Linux 容器通过，full 回归
   的失败均经基线对照确认为容器存量问题。
+- 2026-12-27 归档多并发（默认 2、上限 8、设置可调）、批量解压一次密码、传输 tab 文件夹内嵌
+  （导航常驻）与「文件」导航进度：新增/更新与相关回归套件在 Linux 容器串行通过，
+  `verify.py source` 通过；download_selection / background_page / settings 的剩余失败均经
+  HEAD 基线 worktree 对照确认为容器存量问题（详见
+  [本地加解压记录](ARCHIVE-EXTRACTION.md) 的当日验证记录）。尚未出包安装，四端真机走查待做。

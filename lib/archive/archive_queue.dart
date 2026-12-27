@@ -129,19 +129,26 @@ class _ArchivePasswordRequired implements Exception {
   const _ArchivePasswordRequired();
 }
 
-/// Serial FIFO queue for local extraction and compression.
+/// FIFO queue for local extraction and compression with a configurable
+/// number of concurrent workers.
 ///
-/// One runner executes at most one task at a time. The queue is owned by
-/// AppServices (not a page), so switching tabs does not cancel it; it is not
-/// persisted across app restarts. Staging cleanup and name collision handling
-/// stay in the existing extraction/compression workers.
+/// Up to [concurrency] tasks run at the same time; the rest wait in order.
+/// The queue is owned by AppServices (not a page), so switching tabs does not
+/// cancel it; it is not persisted across app restarts. Staging cleanup and
+/// name collision handling stay in the existing extraction/compression
+/// workers. Lowering the limit lets already-running tasks finish.
 class ArchiveQueue extends ChangeNotifier {
   ArchiveQueue({
     ArchiveTaskRun? run,
     ArchiveFreeBytes? freeBytes,
     this.spaceMarginBytes = 16 * 1024 * 1024,
+    int concurrency = 1,
   }) : _run = run,
-       _freeBytes = freeBytes;
+       _freeBytes = freeBytes,
+       _concurrency = concurrency.clamp(1, maxConcurrency);
+
+  /// Upper bound for simultaneous workers; each task runs in its own isolate.
+  static const maxConcurrency = 8;
 
   final ArchiveTaskRun? _run;
   final ArchiveFreeBytes? _freeBytes;
@@ -151,10 +158,24 @@ class ArchiveQueue extends ChangeNotifier {
 
   final List<ArchiveTask> _tasks = <ArchiveTask>[];
   int _nextId = 0;
-  bool _running = false;
   bool _disposed = false;
-  Future<void>? _drainFuture;
-  void Function()? _cancelRunning;
+  int _concurrency;
+  final Map<String, void Function()> _cancelByTask = {};
+  final List<Future<void>> _activeRuns = [];
+
+  /// Executions still in flight per task. A retried task must not start a new
+  /// worker before the canceled one finished cleaning its staging, otherwise
+  /// the old worker's late exception could clobber the new round.
+  final Map<String, Future<void>> _activeByTask = {};
+
+  /// How many extraction/compression tasks may run at the same time.
+  int get concurrency => _concurrency;
+  set concurrency(int value) {
+    final next = value.clamp(1, maxConcurrency);
+    if (next == _concurrency) return;
+    _concurrency = next;
+    _schedule();
+  }
 
   /// Tasks in display order. Finished tasks stay until removed or cleared.
   List<ArchiveTask> get tasks => UnmodifiableListView(_tasks);
@@ -170,6 +191,13 @@ class ArchiveQueue extends ChangeNotifier {
     }
     return null;
   }
+
+  List<ArchiveTask> get runningTasks => _tasks
+      .where((task) => task.status == ArchiveTaskStatus.running)
+      .toList(growable: false);
+
+  int get runningCount =>
+      _tasks.where((task) => task.status == ArchiveTaskStatus.running).length;
 
   int get waitingCount =>
       _tasks.where((task) => task.status == ArchiveTaskStatus.queued).length;
@@ -225,7 +253,7 @@ class ArchiveQueue extends ChangeNotifier {
       case ArchiveTaskStatus.running:
         task.status = ArchiveTaskStatus.canceled;
         task.password = null;
-        _cancelRunning?.call();
+        _cancelByTask[task.id]?.call();
       case ArchiveTaskStatus.done:
       case ArchiveTaskStatus.failed:
       case ArchiveTaskStatus.canceled:
@@ -311,28 +339,28 @@ class ArchiveQueue extends ChangeNotifier {
   }
 
   void _schedule() {
-    if (_disposed || _running) return;
-    _drainFuture = _drain();
-  }
-
-  Future<void> _drain() async {
-    if (_running) return;
-    _running = true;
-    try {
-      while (!_disposed) {
-        ArchiveTask? next;
-        for (final task in _tasks) {
-          if (task.status == ArchiveTaskStatus.queued) {
-            next = task;
-            break;
-          }
+    if (_disposed) return;
+    // _execute marks the task running synchronously before its first await,
+    // so counting running tasks here never starts more than the limit.
+    while (runningCount < _concurrency) {
+      ArchiveTask? next;
+      for (final task in _tasks) {
+        if (task.status == ArchiveTaskStatus.queued &&
+            !_activeByTask.containsKey(task.id)) {
+          next = task;
+          break;
         }
-        if (next == null) break;
-        await _execute(next);
       }
-    } finally {
-      _running = false;
-      _notify();
+      if (next == null) break;
+      final task = next;
+      final future = _execute(task);
+      _activeRuns.add(future);
+      _activeByTask[task.id] = future;
+      future.whenComplete(() {
+        _activeRuns.remove(future);
+        if (_activeByTask[task.id] == future) _activeByTask.remove(task.id);
+        _schedule();
+      });
     }
   }
 
@@ -357,7 +385,7 @@ class ArchiveQueue extends ChangeNotifier {
     }
 
     void onCancel(void Function() cancel) {
-      _cancelRunning = cancel;
+      _cancelByTask[task.id] = cancel;
       if (task.status == ArchiveTaskStatus.canceled) cancel();
     }
 
@@ -397,7 +425,7 @@ class ArchiveQueue extends ChangeNotifier {
       task.error = _taskErrorText(error);
       task.password = null;
     } finally {
-      _cancelRunning = null;
+      _cancelByTask.remove(task.id);
       _notify();
     }
   }
@@ -487,9 +515,11 @@ class ArchiveQueue extends ChangeNotifier {
   Future<void> close() async {
     if (_disposed) return;
     _disposed = true;
-    _cancelRunning?.call();
-    _cancelRunning = null;
-    await _drainFuture;
+    for (final cancel in List.of(_cancelByTask.values)) {
+      cancel();
+    }
+    _cancelByTask.clear();
+    await Future.wait(List.of(_activeRuns));
     _tasks.clear();
     super.dispose();
   }
@@ -498,8 +528,10 @@ class ArchiveQueue extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _cancelRunning?.call();
-    _cancelRunning = null;
+    for (final cancel in List.of(_cancelByTask.values)) {
+      cancel();
+    }
+    _cancelByTask.clear();
     _tasks.clear();
     super.dispose();
   }

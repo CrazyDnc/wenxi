@@ -40,6 +40,7 @@ import 'data/providers/xunlei.dart';
 import 'data/providers/guangya.dart';
 import 'data/providers/aliyun.dart';
 import 'archive/archive_queue.dart';
+import 'archive/navigation_archives.dart';
 import 'data/legacy_import.dart';
 import 'data/state_store.dart';
 import 'domain/auth.dart';
@@ -453,7 +454,11 @@ class AppServices extends ChangeNotifier {
       appearance: (dark) =>
           settings.themePalette.colors(dark).overlay(settings.glassStyle),
     );
-    archives = ArchiveQueue(freeBytes: files.freeBytes);
+    archives = ArchiveQueue(
+      freeBytes: files.freeBytes,
+      concurrency: settings.archiveConcurrent,
+    );
+    navigationArchives = NavigationArchives(archives);
     control.addListener(_controlChanged);
   }
   final StateStore store;
@@ -487,6 +492,7 @@ class AppServices extends ChangeNotifier {
   late final ArchiveQueue archives;
   late final TransferActivity transferActivity;
   late final NavigationTransfers navigationTransfers;
+  late final NavigationArchives navigationArchives;
   final transferTab = ValueNotifier<int>(0);
   late final AppUpdateService appUpdates;
   late final WindowsActions windows;
@@ -1075,6 +1081,7 @@ class AppServices extends ChangeNotifier {
     uploads.settingsChanged();
     await downloads.settingsChanged();
     rapidTransfers.settingsChanged();
+    archives.concurrency = settings.archiveConcurrent;
   }
 
   Future<void> updateAppearance({
@@ -1273,6 +1280,7 @@ class AppServices extends ChangeNotifier {
     await control.flushCache();
     await announcements.close();
     navigationTransfers.dispose();
+    navigationArchives.dispose();
     await lan.close();
     await archives.close();
     await uploads.close();

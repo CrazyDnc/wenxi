@@ -17,6 +17,7 @@ class AppNavigation extends StatelessWidget {
     this.rail = false,
     this.hideResources = false,
     this.transfers,
+    this.archives,
   });
 
   final int selectedIndex;
@@ -24,6 +25,7 @@ class AppNavigation extends StatelessWidget {
   final bool rail;
   final bool hideResources;
   final ValueListenable<NavigationTransferStatus>? transfers;
+  final ValueListenable<NavigationActivityStatus>? archives;
 
   static const destinations = [
     ('解析', 'assets/navigation/parse.svg'),
@@ -92,6 +94,14 @@ class AppNavigation extends StatelessWidget {
                       color: color,
                       size: 26,
                       transfers: transfers,
+                    )
+                  else if (label == '文件')
+                    NavigationTransferIcon(
+                      asset: asset,
+                      color: color,
+                      size: 26,
+                      transfers: archives,
+                      completedLabel: '解压/压缩已完成',
                     )
                   else
                     NavigationIcon(asset: asset, size: 26, color: color),
@@ -190,6 +200,7 @@ class AppNavigation extends StatelessWidget {
       destinations: [for (final index in indices) destinations[index]],
       destinationIds: indices,
       transfers: transfers,
+      archives: archives,
     );
   }
 }
