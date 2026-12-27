@@ -176,16 +176,10 @@ Future<ArchiveCompressionResult> runArchiveCompression(
     );
   }
   if (isCancelled()) throw const ArchiveCompressionCancelled();
-  if (entries.length > 0xffff) {
-    throw const AppException('压缩包条目超过 65535 个，暂不支持');
-  }
   final totalBytes = entries.fold<int>(
     0,
     (total, entry) => total + (entry.isDirectory ? 0 : entry.size),
   );
-  if (totalBytes > 0xffffffff) {
-    throw const AppException('压缩包超过 4GB，暂不支持');
-  }
 
   final stamp =
       '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-'
@@ -230,9 +224,13 @@ Future<ArchiveCompressionResult> runArchiveCompression(
         throw AppException('文件名过长，无法压缩：${entry.archiveName}');
       }
       final localOffset = offset;
-      if (localOffset > 0xffffffff) {
-        throw const AppException('压缩包超过 4GB，暂不支持');
-      }
+      // Zip64 is decided before the local header is written: the uncompressed
+      // size is known from stat, and deflate's worst-case expansion is bounded.
+      // Entries whose data starts beyond 4GB need the 64-bit offset in the
+      // central directory even when their own sizes are small.
+      final zip64 =
+          _deflateBound(entry.size) > 0xffffffff ||
+          localOffset > 0xffffffff;
       final dateTime = _dosDateTime(entry.modified);
       final date = dateTime.$1, time = dateTime.$2;
       final externalAttributes = entry.isDirectory ? 0x41ed0010 : 0x81a40000;
@@ -251,6 +249,7 @@ Future<ArchiveCompressionResult> runArchiveCompression(
             crc32: 0,
             compressedSize: 0,
             uncompressedSize: 0,
+            zip64: zip64,
           ),
         );
         files.add(
@@ -281,6 +280,7 @@ Future<ArchiveCompressionResult> runArchiveCompression(
           crc32: 0,
           compressedSize: 0,
           uncompressedSize: 0,
+          zip64: zip64,
         ),
       );
       report(entry.archiveName);
@@ -312,10 +312,10 @@ Future<ArchiveCompressionResult> runArchiveCompression(
       await sink.flush();
       final compressedSize = counting.length;
       offset += compressedSize;
-      if (compressedSize > 0xffffffff ||
-          uncompressedSize > 0xffffffff ||
-          offset + 16 > 0xffffffff) {
-        throw const AppException('压缩包超过 4GB，暂不支持');
+      if (!zip64 &&
+          (compressedSize > 0xffffffff || uncompressedSize > 0xffffffff)) {
+        // Unreachable with the deflate bound above; kept as a safety net.
+        throw const AppException('压缩结果超出 ZIP 记录范围');
       }
       await write(
         _dataDescriptor(
@@ -323,6 +323,7 @@ Future<ArchiveCompressionResult> runArchiveCompression(
           crc32: crc32,
           compressedSize: compressedSize,
           uncompressedSize: uncompressedSize,
+          zip64: zip64,
         ),
       );
       files.add(
@@ -349,15 +350,35 @@ Future<ArchiveCompressionResult> runArchiveCompression(
       await write(_centralHeader(format: format, entry: file));
     }
     final directorySize = offset - directoryOffset;
-    if (directoryOffset > 0xffffffff || directorySize > 0xffffffff) {
-      throw const AppException('压缩包超过 4GB，暂不支持');
+    if (files.length > 0xffff ||
+        directoryOffset > 0xffffffff ||
+        directorySize > 0xffffffff) {
+      final zip64EocdOffset = offset;
+      await write(
+        _zip64EndOfCentralDirectory(
+          format: format,
+          entries: files.length,
+          directorySize: directorySize,
+          directoryOffset: directoryOffset,
+        ),
+      );
+      await write(
+        _zip64EndOfCentralDirectoryLocator(
+          format: format,
+          zip64EocdOffset: zip64EocdOffset,
+        ),
+      );
     }
     await write(
       _endOfCentralDirectory(
         format: format,
-        entries: files.length,
-        directorySize: directorySize,
-        directoryOffset: directoryOffset,
+        entries: files.length > 0xffff ? 0xffff : files.length,
+        directorySize: directorySize > 0xffffffff
+            ? 0xffffffff
+            : directorySize,
+        directoryOffset: directoryOffset > 0xffffffff
+            ? 0xffffffff
+            : directoryOffset,
       ),
     );
     await sink.flush();
@@ -504,6 +525,26 @@ Uint8List _u32(int value) {
   return data.buffer.asUint8List();
 }
 
+Uint8List _u64(int value) {
+  final data = ByteData(8)..setUint64(0, value, Endian.little);
+  return data.buffer.asUint8List();
+}
+
+/// zlib's deflateBound: the worst-case raw-deflate output for [size] bytes.
+int _deflateBound(int size) =>
+    size + (size >> 12) + (size >> 14) + (size >> 25) + 64;
+
+/// The Zip64 extra field (0x0001). Sizes are placeholders here: bit 3 defers
+/// the real values to the data descriptor, matching common writers.
+Uint8List _zip64Extra({int uncompressedSize = 0, int compressedSize = 0}) {
+  final builder = BytesBuilder(copy: false)
+    ..add(_u16(0x0001))
+    ..add(_u16(16))
+    ..add(_u64(uncompressedSize))
+    ..add(_u64(compressedSize));
+  return builder.takeBytes();
+}
+
 Uint8List _localHeader({
   required ArchiveFormat format,
   required List<int> name,
@@ -514,10 +555,12 @@ Uint8List _localHeader({
   required int crc32,
   required int compressedSize,
   required int uncompressedSize,
+  bool zip64 = false,
 }) {
+  final extra = zip64 ? _zip64Extra() : Uint8List(0);
   final builder = BytesBuilder(copy: false)
     ..add(_u32(archiveLocalFileHeaderSignature(format)))
-    ..add(_u16(20))
+    ..add(_u16(zip64 ? 45 : 20))
     ..add(_u16(flags))
     ..add(_u16(method))
     ..add(_u16(time))
@@ -526,8 +569,9 @@ Uint8List _localHeader({
     ..add(_u32(compressedSize))
     ..add(_u32(uncompressedSize))
     ..add(_u16(name.length))
-    ..add(_u16(0))
-    ..add(name);
+    ..add(_u16(extra.length))
+    ..add(name)
+    ..add(extra);
   return builder.takeBytes();
 }
 
@@ -536,12 +580,20 @@ Uint8List _dataDescriptor({
   required int crc32,
   required int compressedSize,
   required int uncompressedSize,
+  bool zip64 = false,
 }) {
   final builder = BytesBuilder(copy: false)
     ..add(_u32(archiveDataDescriptorSignature(format)))
-    ..add(_u32(crc32))
-    ..add(_u32(compressedSize))
-    ..add(_u32(uncompressedSize));
+    ..add(_u32(crc32));
+  if (zip64) {
+    builder
+      ..add(_u64(compressedSize))
+      ..add(_u64(uncompressedSize));
+  } else {
+    builder
+      ..add(_u32(compressedSize))
+      ..add(_u32(uncompressedSize));
+  }
   return builder.takeBytes();
 }
 
@@ -550,25 +602,82 @@ Uint8List _centralHeader({
   required _WrittenEntry entry,
 }) {
   final name = utf8.encode(entry.archiveName);
+  // Only fields that overflow their 32-bit slot get a 64-bit value in the
+  // Zip64 extra, in the fixed order: uncompressed, compressed, offset.
+  final usizeOverflow = entry.uncompressedSize > 0xffffffff;
+  final csizeOverflow = entry.compressedSize > 0xffffffff;
+  final offsetOverflow = entry.localOffset > 0xffffffff;
+  final zip64 = usizeOverflow || csizeOverflow || offsetOverflow;
+  final extra = BytesBuilder(copy: false);
+  if (zip64) {
+    extra
+      ..add(_u16(0x0001))
+      ..add(
+        _u16(
+          8 *
+              ((usizeOverflow ? 1 : 0) +
+                  (csizeOverflow ? 1 : 0) +
+                  (offsetOverflow ? 1 : 0)),
+        ),
+      );
+    if (usizeOverflow) extra.add(_u64(entry.uncompressedSize));
+    if (csizeOverflow) extra.add(_u64(entry.compressedSize));
+    if (offsetOverflow) extra.add(_u64(entry.localOffset));
+  }
+  final extraBytes = extra.takeBytes();
   final builder = BytesBuilder(copy: false)
     ..add(_u32(archiveCentralDirectoryHeaderSignature(format)))
-    ..add(_u16((3 << 8) | 20))
-    ..add(_u16(20))
+    ..add(_u16((3 << 8) | (zip64 ? 45 : 20)))
+    ..add(_u16(zip64 ? 45 : 20))
     ..add(_u16(entry.flags))
     ..add(_u16(entry.method))
     ..add(_u16(entry.time))
     ..add(_u16(entry.date))
     ..add(_u32(entry.crc32))
-    ..add(_u32(entry.compressedSize))
-    ..add(_u32(entry.uncompressedSize))
+    ..add(_u32(csizeOverflow ? 0xffffffff : entry.compressedSize))
+    ..add(_u32(usizeOverflow ? 0xffffffff : entry.uncompressedSize))
     ..add(_u16(name.length))
-    ..add(_u16(0))
+    ..add(_u16(extraBytes.length))
     ..add(_u16(0))
     ..add(_u16(0))
     ..add(_u16(0))
     ..add(_u32(entry.externalAttributes))
-    ..add(_u32(entry.localOffset))
-    ..add(name);
+    ..add(_u32(offsetOverflow ? 0xffffffff : entry.localOffset))
+    ..add(name)
+    ..add(extraBytes);
+  return builder.takeBytes();
+}
+
+Uint8List _zip64EndOfCentralDirectory({
+  required ArchiveFormat format,
+  required int entries,
+  required int directorySize,
+  required int directoryOffset,
+}) {
+  final builder = BytesBuilder(copy: false)
+    ..add(_u32(archiveZip64EndOfCentralDirectorySignature(format)))
+    // Size of this record minus the leading 12 bytes (signature + size).
+    ..add(_u64(44))
+    ..add(_u16((3 << 8) | 45))
+    ..add(_u16(45))
+    ..add(_u32(0))
+    ..add(_u32(0))
+    ..add(_u64(entries))
+    ..add(_u64(entries))
+    ..add(_u64(directorySize))
+    ..add(_u64(directoryOffset));
+  return builder.takeBytes();
+}
+
+Uint8List _zip64EndOfCentralDirectoryLocator({
+  required ArchiveFormat format,
+  required int zip64EocdOffset,
+}) {
+  final builder = BytesBuilder(copy: false)
+    ..add(_u32(archiveZip64EndOfCentralDirectoryLocatorSignature(format)))
+    ..add(_u32(0))
+    ..add(_u64(zip64EocdOffset))
+    ..add(_u32(1));
   return builder.takeBytes();
 }
 

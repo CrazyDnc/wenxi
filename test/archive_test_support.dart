@@ -28,7 +28,9 @@ Uint8List asDzipBytes(Uint8List zip) {
     if ((third == 0x03 && fourth == 0x04) ||
         (third == 0x01 && fourth == 0x02) ||
         (third == 0x05 && fourth == 0x06) ||
-        (third == 0x07 && fourth == 0x08)) {
+        (third == 0x07 && fourth == 0x08) ||
+        (third == 0x06 && fourth == 0x06) ||
+        (third == 0x06 && fourth == 0x07)) {
       bytes[i] = 0x55;
       bytes[i + 1] = 0x41;
     }

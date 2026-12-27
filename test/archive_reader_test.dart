@@ -341,7 +341,7 @@ void main() {
     );
   });
 
-  test('rejects Zip64 archives', () async {
+  test('rejects sentinel EOCD values without a Zip64 record', () async {
     final zip = testZipBytes([('a.txt', utf8.encode('alpha'))]);
     final eocd = _eocdOffset(zip);
     for (final offset in [eocd + 8, eocd + 10]) {
@@ -350,7 +350,7 @@ void main() {
     }
     await expectLater(
       ArchiveReader.open(await write('zip64.zip', zip)),
-      throwsA(isA<ArchiveUnsupportedException>()),
+      throwsA(isA<ArchiveCorruptedException>()),
     );
   });
 

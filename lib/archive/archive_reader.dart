@@ -26,7 +26,8 @@ import 'zip_crypto.dart';
 ///   * methods 0 (stored) and 8 (deflate only, raw);
 ///   * WinZip AES entries (method 99 + 0x9901 extra field);
 ///   * traditional ZipCrypto entries (read-only, password prompt);
-///   * no Zip64, multi-volume archives or other methods.
+///   * Zip64 sizes, offsets and entry counts (0x0001 extra + Zip64 EOCD);
+///   * no multi-volume archives or other methods.
 ///
 /// Entry streams are sequential: do not consume two [openEntry] streams at the
 /// same time on one reader (they share the random-access file handle).
@@ -52,8 +53,6 @@ class ArchiveReader implements ArchiveContents {
 
   static const _chunkSize = 64 * 1024;
   static const _maxCentralDirectoryBytes = 64 * 1024 * 1024;
-
-  static const _zip64LocatorSignature = 0x07064b50;
 
   int get _localSignature => archiveLocalFileHeaderSignature(format);
 
@@ -111,28 +110,53 @@ class ArchiveReader implements ArchiveContents {
       final commentLength = _u16(tail, i + 20);
       if (i + 22 + commentLength > tail.length) continue;
       if (disk != 0 || cdDisk != 0 || entriesHere != entriesTotal) continue;
-      if (entriesTotal == 0xffff ||
-          size == 0xffffffff ||
-          offset == 0xffffffff) {
-        throw const ArchiveUnsupportedException('暂不支持 ZIP64 压缩包');
-      }
       final absolute = length - tailLength + i;
-      if (offset + size > length || offset + size > absolute) continue;
-      if (entriesTotal > 0) {
-        if (size < 46) continue;
-        final signature = await _readExactly(file, offset, 4);
-        if (_u32(signature, 0) != centralSig) continue;
-      }
+      final sentinel = entriesTotal == 0xffff ||
+          size == 0xffffffff ||
+          offset == 0xffffffff;
+      var candidateEntries = entriesTotal;
+      var candidateSize = size;
+      var candidateOffset = offset;
+      // A Zip64 locator sits immediately before the classic EOCD. Writers may
+      // emit it even without sentinel values, so parse it whenever present.
       if (absolute >= 20) {
-        final locator = await _readExactly(file, absolute - 20, 4);
-        if (_u32(locator, 0) == _zip64LocatorSignature) {
-          throw const ArchiveUnsupportedException('暂不支持 ZIP64 压缩包');
+        final locator = await _readExactly(file, absolute - 20, 20);
+        if (_u32(locator, 0) ==
+            archiveZip64EndOfCentralDirectoryLocatorSignature(format)) {
+          if (_u32(locator, 4) != 0 || _u32(locator, 16) != 1) continue;
+          final zip64Offset = _u64(locator, 8);
+          if (zip64Offset + 56 > absolute) continue;
+          final record = await _readExactly(file, zip64Offset, 56);
+          if (_u32(record, 0) !=
+              archiveZip64EndOfCentralDirectorySignature(format)) {
+            continue;
+          }
+          if (_u64(record, 4) < 44) continue;
+          if (_u32(record, 16) != 0 || _u32(record, 20) != 0) continue;
+          final entriesHere64 = _u64(record, 24);
+          final entriesTotal64 = _u64(record, 32);
+          if (entriesHere64 != entriesTotal64) continue;
+          candidateEntries = entriesTotal64;
+          candidateSize = _u64(record, 40);
+          candidateOffset = _u64(record, 48);
+        } else if (sentinel) {
+          // Sentinel values without a Zip64 record cannot be resolved.
+          continue;
         }
       }
+      if (candidateOffset + candidateSize > length ||
+          candidateOffset + candidateSize > absolute) {
+        continue;
+      }
+      if (candidateEntries > 0) {
+        if (candidateSize < 46) continue;
+        final signature = await _readExactly(file, candidateOffset, 4);
+        if (_u32(signature, 0) != centralSig) continue;
+      }
       eocdAt = absolute;
-      cdOffset = offset;
-      cdSize = size;
-      totalEntries = entriesTotal;
+      cdOffset = candidateOffset;
+      cdSize = candidateSize;
+      totalEntries = candidateEntries;
       break;
     }
     if (eocdAt == null) {
@@ -156,26 +180,17 @@ class ArchiveReader implements ArchiveContents {
       final flags = _u16(directory, position + 8);
       final method = _u16(directory, position + 10);
       final crc = _u32(directory, position + 16);
-      final compressedSize = _u32(directory, position + 20);
-      final uncompressedSize = _u32(directory, position + 24);
+      var compressedSize = _u32(directory, position + 20);
+      var uncompressedSize = _u32(directory, position + 24);
       final nameLength = _u16(directory, position + 28);
       final extraLength = _u16(directory, position + 30);
       final commentLength = _u16(directory, position + 32);
-      final diskStart = _u16(directory, position + 34);
+      var diskStart = _u16(directory, position + 34);
       final externalAttributes = _u32(directory, position + 38);
-      final localOffset = _u32(directory, position + 42);
+      var localOffset = _u32(directory, position + 42);
       final recordLength = 46 + nameLength + extraLength + commentLength;
       if (position + recordLength > directory.length) {
         throw const ArchiveCorruptedException('中央目录记录被截断');
-      }
-      if (compressedSize == 0xffffffff ||
-          uncompressedSize == 0xffffffff ||
-          localOffset == 0xffffffff ||
-          diskStart == 0xffff) {
-        throw const ArchiveUnsupportedException('暂不支持 ZIP64 压缩包');
-      }
-      if (diskStart != 0) {
-        throw const ArchiveUnsupportedException('暂不支持分卷压缩包');
       }
       final nameStart = position + 46;
       final nameBytes = Uint8List.sublistView(
@@ -197,6 +212,32 @@ class ArchiveReader implements ArchiveContents {
         final size = _u16(extra, extraPosition + 2);
         extraPosition += 4;
         if (extraPosition + size > extra.length) break;
+        if (id == 0x0001) {
+          // Zip64: 64-bit values appear only for fields whose 32-bit slot is
+          // 0xFFFFFFFF (0xFFFF for the disk number), in this fixed order.
+          var valuePosition = extraPosition;
+          int take(int bytes) {
+            if (valuePosition + bytes > extraPosition + size) {
+              throw const ArchiveCorruptedException('ZIP64 扩展字段不完整');
+            }
+            final start = valuePosition;
+            valuePosition += bytes;
+            return start;
+          }
+
+          if (uncompressedSize == 0xffffffff) {
+            uncompressedSize = _u64(extra, take(8));
+          }
+          if (compressedSize == 0xffffffff) {
+            compressedSize = _u64(extra, take(8));
+          }
+          if (localOffset == 0xffffffff) {
+            localOffset = _u64(extra, take(8));
+          }
+          if (diskStart == 0xffff) {
+            diskStart = _u32(extra, take(4));
+          }
+        }
         if (id == 0x9901) {
           if (size < 7) {
             throw const ArchiveCorruptedException('WinZip AES 参数无效');
@@ -219,6 +260,15 @@ class ArchiveReader implements ArchiveContents {
         extraPosition += size;
       }
 
+      if (compressedSize == 0xffffffff ||
+          uncompressedSize == 0xffffffff ||
+          localOffset == 0xffffffff ||
+          diskStart == 0xffff) {
+        throw const ArchiveCorruptedException('ZIP64 参数缺失，压缩包可能已损坏');
+      }
+      if (diskStart != 0) {
+        throw const ArchiveUnsupportedException('暂不支持分卷压缩包');
+      }
       final encrypted = (flags & 1) != 0;
       final ArchiveEncryption encryption;
       if (!encrypted) {
@@ -579,4 +629,12 @@ class ArchiveReader implements ArchiveContents {
       bytes[offset + 1] << 8 |
       bytes[offset + 2] << 16 |
       bytes[offset + 3] << 24;
+
+  static int _u64(List<int> bytes, int offset) {
+    var value = 0;
+    for (var i = 7; i >= 0; i--) {
+      value = value * 256 + bytes[offset + i];
+    }
+    return value;
+  }
 }

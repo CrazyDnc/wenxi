@@ -21,11 +21,15 @@ const zipLocalFileHeaderSignature = 0x04034b50;
 const zipCentralDirectoryHeaderSignature = 0x02014b50;
 const zipEndOfCentralDirectorySignature = 0x06054b50;
 const zipDataDescriptorSignature = 0x08074b50;
+const zip64EndOfCentralDirectorySignature = 0x06064b50;
+const zip64EndOfCentralDirectoryLocatorSignature = 0x07064b50;
 
 const dzipLocalFileHeaderSignature = 0x04034155;
 const dzipCentralDirectoryHeaderSignature = 0x02014155;
 const dzipEndOfCentralDirectorySignature = 0x06054155;
 const dzipDataDescriptorSignature = 0x08074155;
+const dzip64EndOfCentralDirectorySignature = 0x06064155;
+const dzip64EndOfCentralDirectoryLocatorSignature = 0x07064155;
 
 int archiveLocalFileHeaderSignature(ArchiveFormat format) =>
     format == ArchiveFormat.dzip
@@ -46,6 +50,16 @@ int archiveDataDescriptorSignature(ArchiveFormat format) =>
     format == ArchiveFormat.dzip
     ? dzipDataDescriptorSignature
     : zipDataDescriptorSignature;
+
+int archiveZip64EndOfCentralDirectorySignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzip64EndOfCentralDirectorySignature
+    : zip64EndOfCentralDirectorySignature;
+
+int archiveZip64EndOfCentralDirectoryLocatorSignature(ArchiveFormat format) =>
+    format == ArchiveFormat.dzip
+    ? dzip64EndOfCentralDirectoryLocatorSignature
+    : zip64EndOfCentralDirectoryLocatorSignature;
 
 // Little-endian uint32 of the first four bytes.
 const _zipLocalHeader = 0x04034b50;

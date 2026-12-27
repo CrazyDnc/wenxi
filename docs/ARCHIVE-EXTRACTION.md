@@ -866,3 +866,59 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   App 为 arm64，含上述四个新标记。**iPhone 当时未连接，用户选择暂缓安装**：IPA 保留在
   `.local/ios-artifacts-20261227/run/`，Sideloadly 已打开该 IPA，连接解锁后即可安装；
   手机端界面待实际确认。
+
+### 2026-12-27：去掉 4GB/65535 限制（Zip64 读写）与现存限制清单
+
+- 需求：压缩超过 4GB 不再拒绝。实现为完整 Zip64 支持（写侧 + 读侧，DZIP 同步）：
+  - **写侧**（`archive_compressor.dart`）：移除条目数 >65535 与总大小 >4GB 的拒绝。
+    每个条目在写本地头前按 `deflateBound(size) > 0xFFFFFFFF || localOffset > 0xFFFFFFFF`
+    决定是否 Zip64（deflate 最坏膨胀有界，避免压缩后才发现溢出）。Zip64 条目：本地头
+    version 45 + 0x0001 扩展（bit3 占位 0），数据描述符用 8 字节大小；中央目录仅对溢出
+    字段写 0xFFFFFFFF 哨兵并按固定顺序（usize/csize/offset）附 64 位值；条目数 >65535
+    或中央目录偏移/大小 >4GB 时写 Zip64 EOCD（记录大小 44）+ locator，经典 EOCD 带哨兵。
+    DZIP 用 `UA\x06\x06` / `UA\x06\x07` 签名（`archive_format.dart` 新增常量与 helper）。
+  - **读侧**（`archive_reader.dart`）：EOCD 扫描遇到哨兵或 locator 时解析 Zip64 EOCD
+    （校验 disk=0、总盘数=1、entriesHere==entriesTotal、记录大小≥44、中央目录签名）；
+    中央目录 0x0001 扩展按哨兵条件读取 usize/csize/offset/disk；仍拒绝分卷（disk≠0）。
+    无 locator 的哨兵 EOCD 视为损坏。本地头 extra 长度本就参与数据偏移计算，Zip64 本地
+    头自然兼容；数据描述符不参与校验（沿用原设计）。
+- 测试：新增 `test/archive_zip64_test.dart`：CPython `force_zip64` 小夹具（本地 Zip64
+  扩展 + 8 字节描述符，zip/dzip 双格式）；手工构造的 Zip64 EOCD + 中央哨兵夹具（声明
+  5GB，CPython 独立解析核对）；4GB+7 稀疏文件压缩→读回（首块流式验证 Zip64 本地头数据
+  偏移）；65536 个空文件 + 根目录共 65537 条目，ZIP/DZIP 双格式压缩→条目数读回。
+  夹具登记在 `test/fixtures/README.md`。原「拒绝 Zip64」用例改为「哨兵无 Zip64 记录报损坏」。
+- **现存限制清单**（本次之后仍然保留的边界）：
+  1. 格式：仅 ZIP/DZIP/TAR/TAR.GZ/TGZ；7z、rar、iso、单文件 `.gz`、分卷（多卷）不支持。
+  2. 压缩方法：仅 Stored(0)/Deflate(8)；bzip2/lzma/zstd 等拒绝。压缩写侧固定 Deflate level 6。
+  3. 加密：读取支持 WinZip AES 与 ZipCrypto；**写侧只生成不加密包**。
+  4. 条目名：ZIP 格式 u16 字段，单条目名 ≤65535 字节；非 UTF-8 名按替换字符解码。
+  5. 中央目录 ≤64MB（一次性读入内存的守卫，约可容纳数十万条目）。
+  6. 解压空间预检：展开总大小 + 16MB 余量 ≤ 目标卷剩余空间，否则任务失败可重试。
+  7. 解压炸弹防护：实际写出字节不得超过声明值；CRC/大小收尾校验（AE-2 只信 HMAC）。
+  8. tar.gz：先解到系统临时目录的 tar，需要约等于解压后 tar 大小的额外临时空间。
+  9. 安全：拒绝绝对路径/`..`/盘符/NUL 穿越；符号链接与特殊文件跳过并计数；不还原权限位。
+  10. 重名：解压目标/压缩输出同名自动 ` (2)`…，编号上限 10000，超出报错。
+  11. 时间：DOS 时间戳范围 1980–2107（超出截断）。
+  12. 队列：并发 1–8（设置可调）；仅内存，App 被杀不恢复；iOS 不承诺后台完成。
+  13. 文件管理名字规则（新建/重命名/导入）：≤180 字符，禁 `.` 开头、`/`、`\`、控制字符等。
+  14. dzip 密码：追加字节找回最多试 256 个候选（算法边界，非用户可配）。
+
+#### 2026-12-27 Zip64 验证记录（Linux 容器，串行）
+
+- `test/archive_zip64_test.dart` **4 项全部通过**：Python `force_zip64` 夹具（zip/dzip）；
+  Zip64 EOCD 哨兵 + 中央 64 位 usize/offset 夹具（zip/dzip，`small.txt` 经偏移哨兵正常
+  解压）；4GB+7 稀疏文件经 `ArchiveCompression` isolate 压缩（约 46s）→ 读回声明大小与
+  首块数据；65536 空文件 + 根目录共 65537 条目，ZIP/DZIP 双格式压缩→条目数读回（约 3.5 分钟）。
+  重测试经 isolate 包装器运行（flutter_tester 测试 zone 内直接跑 4GB 会慢约 6 倍导致超时；
+  大量小文件用同步创建/清理）。
+- 独立互操作：CPython 3.9 `zipfile` 解析上述 4GB 产物，`file_size=4294967303`、
+  `compress_size=4174507`，并正确读取首 64 字节（验证了写侧 Zip64 本地头扩展与 8 字节
+  数据描述符）。零填充压缩后物理归档仅约 4MB，EOCD 不溢出属预期；EOCD 溢出路径由
+  65537 条目用例覆盖。
+- 相邻套件通过：`archive_reader_test` 18（含改写的哨兵损坏用例）、`archive_compressor_test` 8、
+  `archive_path_guard_test` 4、`archive_tar_test` 6、`archive_extractor_test` 7、
+  `archive_extract_dialog_test` 2、`local_files_archive_actions_test` 5、
+  `local_files_archive_queue_ui_test` 7。
+- `python3 tool/verify.py source` 通过（含新夹具的公开文件检查、全仓 analyze 无问题）。
+- 未做：full 全量回归、真机 >4GB 实文件压缩/解压体验（稀疏文件验证了记录布局，真实
+  大文件的耗时与磁盘占用需在目标设备另验）；未出包。
