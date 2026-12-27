@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:asterlink/core/json.dart';
@@ -184,4 +185,108 @@ void main() {
       );
     },
   );
+
+  test('HLS media parses AES-128 with default IV from the media sequence', () {
+    final media = HlsPlaylist.media(
+      'https://example.com/v/index.m3u8',
+      '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n'
+      '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"\n'
+      '#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n',
+    );
+    expect(media.urls, [
+      'https://example.com/v/a.ts',
+      'https://example.com/v/b.ts',
+    ]);
+    expect(media.segments[0].key!.uri, 'https://example.com/v/enc.key');
+    expect(media.segments[0].key!.iv.sublist(12), [0, 0, 0, 5]);
+    expect(media.segments[1].key!.iv.sublist(12), [0, 0, 0, 6]);
+    expect(media.fragmentedMp4, isFalse);
+  });
+
+  test('HLS media parses an explicit IV and key rotation with NONE reset', () {
+    final media = HlsPlaylist.media(
+      'https://example.com/index.m3u8',
+      '#EXTM3U\n'
+      '#EXT-X-KEY:METHOD=AES-128,URI="k0.key",IV=0x000102030405060708090a0b0c0d0e0f\n'
+      '#EXTINF:4,\na.ts\n'
+      '#EXT-X-KEY:METHOD=NONE\n'
+      '#EXTINF:4,\nb.ts\n'
+      '#EXT-X-KEY:METHOD=AES-128,URI="k1.key"\n'
+      '#EXTINF:4,\nc.ts\n#EXT-X-ENDLIST\n',
+    );
+    expect(media.segments[0].key!.uri, 'https://example.com/k0.key');
+    expect(
+      media.segments[0].key!.iv,
+      Uint8List.fromList(List.generate(16, (i) => i)),
+    );
+    expect(media.segments[1].key, isNull);
+    expect(media.segments[2].key!.uri, 'https://example.com/k1.key');
+    expect(media.segments[2].key!.iv.sublist(12), [0, 0, 0, 2]);
+  });
+
+  test('HLS media encrypts the fMP4 init segment with its preceding key', () {
+    final media = HlsPlaylist.media(
+      'https://example.com/index.m3u8',
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k.key"\n'
+      '#EXT-X-MAP:URI="init.mp4"\n'
+      '#EXTINF:4,\na.m4s\n#EXT-X-ENDLIST\n',
+    );
+    expect(media.fragmentedMp4, isTrue);
+    expect(media.segments[0].url, 'https://example.com/init.mp4');
+    expect(media.segments[0].key!.uri, 'https://example.com/k.key');
+    expect(media.segments[1].url, 'https://example.com/a.m4s');
+    expect(media.segments[1].key, isNotNull);
+  });
+
+  test('HLS rejects SAMPLE-AES, DRM key formats and session keys', () {
+    expect(
+      () => HlsPlaylist.media(
+        'https://example.com/i.m3u8',
+        '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"\n'
+        '#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n',
+      ),
+      throwsA(
+        isA<AppException>().having(
+          (e) => e.message,
+          'message',
+          contains('SAMPLE-AES'),
+        ),
+      ),
+    );
+    expect(
+      () => HlsPlaylist.media(
+        'https://example.com/i.m3u8',
+        '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k",'
+        'KEYFORMAT="com.apple.streamingkeydelivery"\n'
+        '#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n',
+      ),
+      throwsA(
+        isA<AppException>().having(
+          (e) => e.message,
+          'message',
+          contains('DRM'),
+        ),
+      ),
+    );
+    expect(
+      () => HlsPlaylist.choose(
+        'https://example.com/m.m3u8',
+        '#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI="k"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n',
+      ),
+      throwsA(isA<AppException>()),
+    );
+  });
+
+  test('HLS choose accepts an AES-128 master and selects the top variant', () {
+    expect(
+      HlsPlaylist.choose(
+        'https://example.com/m.m3u8',
+        '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=100\nlow.m3u8\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=900\nhigh.m3u8\n',
+      ),
+      'https://example.com/high.m3u8',
+    );
+  });
 }

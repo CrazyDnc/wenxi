@@ -410,7 +410,7 @@ https://github.com/example/files
     'HLS encryption, live streams and byte ranges are rejected explicitly',
     () {
       for (final playlist in [
-        '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\na.ts\n#EXT-X-ENDLIST',
+        '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\na.ts\n#EXT-X-ENDLIST',
         '#EXTM3U\na.ts',
         '#EXTM3U\n#EXT-X-BYTERANGE:4@0\na.ts\n#EXT-X-ENDLIST',
       ]) {

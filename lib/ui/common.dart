@@ -241,6 +241,23 @@ Future<bool> confirm(
       ),
     ) ??
     false;
+
+/// Shared show/hide suffix for password fields, matching the backup page's
+/// eye toggle so every secret input reveals the same way.
+Widget secretVisibilitySuffix({
+  required bool visible,
+  required VoidCallback onPressed,
+  Key? key,
+}) => IconButton(
+  key: key,
+  tooltip: visible ? '隐藏密码' : '显示密码',
+  onPressed: onPressed,
+  icon: Icon(
+    visible ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+    size: 20,
+  ),
+);
+
 Future<String?> askText(
   BuildContext context,
   String title, {
@@ -275,6 +292,7 @@ class _TextDialog extends StatefulWidget {
 
 class _TextDialogState extends State<_TextDialog> {
   late final controller = TextEditingController(text: widget.initial);
+  bool _visible = false;
   @override
   void dispose() {
     controller.dispose();
@@ -289,11 +307,22 @@ class _TextDialogState extends State<_TextDialog> {
       child: TextField(
         controller: controller,
         autofocus: true,
-        obscureText: widget.secret,
+        obscureText: widget.secret && !_visible,
+        enableSuggestions: !widget.secret,
+        autocorrect: !widget.secret,
         maxLines: widget.lines,
         minLines: widget.lines,
         keyboardType: widget.numeric ? TextInputType.number : null,
-        decoration: InputDecoration(hintText: widget.hint),
+        decoration: InputDecoration(
+          hintText: widget.hint,
+          suffixIcon: widget.secret
+              ? secretVisibilitySuffix(
+                  key: const Key('ask-text-secret-toggle'),
+                  visible: _visible,
+                  onPressed: () => setState(() => _visible = !_visible),
+                )
+              : null,
+        ),
         onSubmitted: (_) => Navigator.pop(context, controller.text),
       ),
     ),

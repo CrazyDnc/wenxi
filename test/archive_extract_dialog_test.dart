@@ -119,6 +119,73 @@ void main() {
     );
   });
 
+  testWidgets('encrypted archive password can be revealed and hidden again', (
+    tester,
+  ) async {
+    final temp = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('asterlink-archive-secret-'),
+    ))!;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => temp.delete(recursive: true));
+    });
+    final archivePath = p.join(temp.path, 'locked.dzip');
+    await tester.runAsync(() async {
+      await File(archivePath).writeAsBytes(
+        testDzipBytes([
+          ('a.txt', utf8.encode('alpha')),
+        ], password: 'secret'),
+        flush: true,
+      );
+    });
+    final queue = ArchiveQueue(freeBytes: (path) async => 1 << 40);
+    addTearDown(queue.dispose);
+    await _openDialog(
+      tester,
+      ArchiveExtractDialog(
+        archivePath: archivePath,
+        parentDirectory: temp.path,
+        folderName: 'locked',
+        queue: queue,
+      ),
+    );
+    await _waitForBusy(
+      tester,
+      queue,
+      () => find.byKey(const Key('archive-password')).evaluate().isNotEmpty,
+    );
+    TextField field() =>
+        tester.widget<TextField>(find.byKey(const Key('archive-password')));
+    expect(field().obscureText, isTrue);
+    await tester.tap(find.byKey(const Key('archive-password-toggle')));
+    await tester.pump();
+    expect(field().obscureText, isFalse);
+    await tester.tap(find.byKey(const Key('archive-password-toggle')));
+    await tester.pump();
+    expect(field().obscureText, isTrue);
+    // Revealing the password does not change what gets submitted.
+    await tester.tap(find.byKey(const Key('archive-password-toggle')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('archive-password')),
+      'secret',
+    );
+    await tester.tap(find.text('开始解压'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _waitForBusy(
+      tester,
+      queue,
+      () => queue.tasks.single.status == ArchiveTaskStatus.done,
+    );
+    expect(
+      await tester.runAsync(
+        () => File(p.join(temp.path, 'locked', 'a.txt')).readAsString(),
+      ),
+      'alpha',
+    );
+  });
+
   testWidgets('dialog explains an unsupported archive instead of extracting', (
     tester,
   ) async {

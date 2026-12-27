@@ -2096,6 +2096,7 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
   final _password = TextEditingController();
   String? _error;
   bool _applyToAll = true;
+  bool _passwordVisible = false;
 
   @override
   void initState() {
@@ -2134,12 +2135,20 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
               key: const Key('local-files-archive-password'),
               controller: _password,
               autofocus: true,
-              obscureText: true,
+              obscureText: !_passwordVisible,
+              enableSuggestions: false,
+              autocorrect: false,
               onSubmitted: (_) => _submit(),
               decoration: InputDecoration(
                 labelText: '密码',
                 errorText: _error,
                 border: const OutlineInputBorder(),
+                suffixIcon: secretVisibilitySuffix(
+                  key: const Key('local-files-archive-password-toggle'),
+                  visible: _passwordVisible,
+                  onPressed: () =>
+                      setState(() => _passwordVisible = !_passwordVisible),
+                ),
               ),
             ),
             if (widget.queue != null)

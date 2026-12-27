@@ -164,6 +164,24 @@ class TransferHttp {
     zoneValues: {_policyKey: spec.networkPolicy},
   );
 
+  /// Bounded binary fetch under the spec's network policy, for small side
+  /// resources such as HLS AES-128 keys. Unlike [textDownloadResponse] it does
+  /// not UTF-8 decode the body.
+  Future<({Uint8List bytes, String url})> bytesDownloadResponse(
+    DownloadSpec spec, {
+    required String url,
+    int limit = 64,
+    String overflowMessage = '文件过大，请下载后查看',
+  }) => runZoned(
+    () => _limitedResponse(
+      url,
+      spec.headers,
+      limit,
+      overflowMessage: overflowMessage,
+    ),
+    zoneValues: {_policyKey: spec.networkPolicy},
+  );
+
   static Dio _createClient({DownloadNetworkPolicy? policy}) =>
       Dio(
           BaseOptions(
@@ -371,7 +389,9 @@ class TransferHttp {
     String url,
     Map<String, String> h,
     int limit,
-  ) async {
+  {
+    String overflowMessage = '文件过大，请下载后查看',
+  }) async {
     final cancel = CancelToken(), parent = RequestScope.current;
     if (parent?.isCancelled == true) cancel.cancel();
     parent?.whenCancel.then((_) {
@@ -385,7 +405,7 @@ class TransferHttp {
         throw DownloadHttpException.response(response);
       }
       await for (final chunk in response.data!.stream) {
-        require(bytes.length + chunk.length <= limit, '文件过大，请下载后查看');
+        require(bytes.length + chunk.length <= limit, overflowMessage);
         bytes.add(chunk);
       }
       return (bytes: bytes.takeBytes(), url: _responseUri(response).toString());

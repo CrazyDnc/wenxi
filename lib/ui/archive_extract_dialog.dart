@@ -42,6 +42,7 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
   String? _inspectError;
   String? _formError;
   final _password = TextEditingController();
+  bool _passwordVisible = false;
 
   @override
   void initState() {
@@ -163,10 +164,18 @@ class _ArchiveExtractDialogState extends State<ArchiveExtractDialog> {
           TextField(
             key: const Key('archive-password'),
             controller: _password,
-            obscureText: true,
-            decoration: const InputDecoration(
+            obscureText: !_passwordVisible,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: InputDecoration(
               labelText: '密码',
-              border: OutlineInputBorder(),
+              border: const OutlineInputBorder(),
+              suffixIcon: secretVisibilitySuffix(
+                key: const Key('archive-password-toggle'),
+                visible: _passwordVisible,
+                onPressed: () =>
+                    setState(() => _passwordVisible = !_passwordVisible),
+              ),
             ),
             onSubmitted: (_) => _enqueue(),
           ),

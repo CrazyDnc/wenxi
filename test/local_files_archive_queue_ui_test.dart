@@ -378,6 +378,21 @@ void main() {
       );
       expect(find.text('批量解压'), findsOneWidget);
       expect(find.textContaining('2 个已加密'), findsOneWidget);
+      // The shared password field starts masked; the eye toggle reveals it.
+      TextField passwordField() => tester.widget<TextField>(
+        find.byKey(const Key('local-files-archive-password')),
+      );
+      expect(passwordField().obscureText, isTrue);
+      await tester.tap(
+        find.byKey(const Key('local-files-archive-password-toggle')),
+      );
+      await tester.pump();
+      expect(passwordField().obscureText, isFalse);
+      await tester.tap(
+        find.byKey(const Key('local-files-archive-password-toggle')),
+      );
+      await tester.pump();
+      expect(passwordField().obscureText, isTrue);
       await tester.enterText(
         find.byKey(const Key('local-files-archive-password')),
         'secret',

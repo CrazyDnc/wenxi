@@ -31,6 +31,7 @@ import '../platform/native_engine.dart';
 import '../platform/storage_path.dart';
 import '../lan/lan_download_route.dart';
 import 'hls.dart';
+import 'hls_crypto.dart';
 import 'download_activity.dart';
 import 'download_task_index.dart';
 import 'download_deletion_progress.dart';
@@ -3534,8 +3535,10 @@ class DownloadManager extends ChangeNotifier {
     }
     require(!playlist.text.contains('#EXT-X-STREAM-INF'), '视频播放列表嵌套过多');
     final media = HlsPlaylist.media(playlist.url, playlist.text);
-    for (final url in media.urls) {
-      task.spec.networkPolicy?.checkedUrl(url);
+    for (final segment in media.segments) {
+      task.spec.networkPolicy?.checkedUrl(segment.url);
+      final key = segment.key;
+      if (key != null) task.spec.networkPolicy?.checkedUrl(key.uri);
     }
     final ucVideo = UcVideoDownload.fromSpec(task.spec);
     require(
@@ -3545,7 +3548,10 @@ class DownloadManager extends ChangeNotifier {
       'UC 可播放版本的保存格式已变化，请重新创建下载任务',
     );
     final fingerprint = sha256
-        .convert(utf8.encode(jsonEncode(media.urls)))
+        .convert(utf8.encode(jsonEncode([
+          for (final segment in media.segments)
+            [segment.url, segment.key?.uri, segment.key?.iv],
+        ])))
         .toString();
     final extension = media.fragmentedMp4 ? '.mp4' : '.ts';
     final spec = task.spec.copyWith(
@@ -3560,7 +3566,7 @@ class DownloadManager extends ChangeNotifier {
     if (task.hls.str('fingerprint') != fingerprint ||
         !await output.exists() ||
         await output.length() < retained ||
-        index > media.urls.length) {
+        index > media.segments.length) {
       await engine.remove(id);
       await _deleteCache(id);
       index = 0;
@@ -3577,12 +3583,27 @@ class DownloadManager extends ChangeNotifier {
     });
     final speedClock = Stopwatch()..start();
     var received = 0;
+    // Key bytes are fetched lazily through the same restricted channel as the
+    // playlist and cached for this run only; they are never persisted.
+    final keyCache = <String, Uint8List>{};
+    Future<Uint8List> keyBytes(String uri) async {
+      final cached = keyCache[uri];
+      if (cached != null) return cached;
+      final response = await http.bytesDownloadResponse(
+        task.spec,
+        url: uri,
+        overflowMessage: '密钥响应过大',
+      );
+      require(response.bytes.length == 16, 'HLS 密钥长度无效');
+      return keyCache[uri] = response.bytes;
+    }
     run.check();
     final handle = await output.open(mode: FileMode.append);
     try {
       await handle.truncate(retained);
       await handle.setPosition(retained);
-      for (; index < media.urls.length; index++) {
+      for (; index < media.segments.length; index++) {
+        final segment = media.segments[index];
         var success = false;
         for (var attempt = 0; attempt <= task.retries; attempt++) {
           run.check();
@@ -3590,8 +3611,12 @@ class DownloadManager extends ChangeNotifier {
           await handle.setPosition(retained);
           var segmentBytes = 0;
           try {
+            final key = segment.key;
+            final decryptor = key == null
+                ? null
+                : HlsDecryptor(await keyBytes(key.uri), key.iv);
             final response = await http.streamDownload(
-              task.spec.copyWith(url: media.urls[index]),
+              task.spec.copyWith(url: segment.url),
             );
             final code = response.statusCode ?? 0;
             if (code < 200 || code >= 300) {
@@ -3600,19 +3625,35 @@ class DownloadManager extends ChangeNotifier {
             }
             await for (final chunk in response.data!.stream) {
               run.check();
-              await _reserve(
-                id,
-                run,
-                retained + segmentBytes + chunk.length,
-                retained + segmentBytes,
-              );
-              await handle.writeFrom(chunk);
-              segmentBytes += chunk.length;
+              final data = decryptor == null ? chunk : decryptor.process(chunk);
+              if (data.isNotEmpty) {
+                await _reserve(
+                  id,
+                  run,
+                  retained + segmentBytes + data.length,
+                  retained + segmentBytes,
+                );
+                await handle.writeFrom(data);
+                segmentBytes += data.length;
+              }
               received += chunk.length;
               if (task.speedLimit > 0) {
                 final target = received * 1000 ~/ task.speedLimit,
                     delay = target - speedClock.elapsedMilliseconds;
                 if (delay > 0) await run.delay(Duration(milliseconds: delay));
+              }
+            }
+            if (decryptor != null) {
+              final tail = decryptor.finish();
+              if (tail.isNotEmpty) {
+                await _reserve(
+                  id,
+                  run,
+                  retained + segmentBytes + tail.length,
+                  retained + segmentBytes,
+                );
+                await handle.writeFrom(tail);
+                segmentBytes += tail.length;
               }
             }
             require(segmentBytes > 0, '视频分片为空');
@@ -3621,7 +3662,7 @@ class DownloadManager extends ChangeNotifier {
             await _update(id, {
               'downloaded': retained,
               'speed': received * 1000 ~/ (speedClock.elapsedMilliseconds + 1),
-              'phase': '视频分片 ${index + 1}/${media.urls.length}',
+              'phase': '视频分片 ${index + 1}/${media.segments.length}',
               'hls': {
                 'fingerprint': fingerprint,
                 'index': index + 1,

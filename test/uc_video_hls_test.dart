@@ -73,8 +73,44 @@ void main() {
     },
   );
 
+  test(
+    'UC AES-128 encrypted HLS is accepted for segmented download',
+    () async {
+      final f = ucPlayableFixture();
+      f.respond = (r) {
+        if (r.uri.path.endsWith('/v2/play')) {
+          return ucPlayableResponse(items: [_track()]);
+        }
+        if (r.uri.host == 'video-play.drive.uc.cn') {
+          return HttpResult(
+            200,
+            _playlist.replaceFirst(
+              '#EXTINF:',
+              '#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:',
+            ),
+          );
+        }
+        return null;
+      };
+      final spec = await f.repository.prepareUcPlayable(ucTvShare, ucTvVideo);
+      final quality = UcVideoDownload.fromSpec(spec)!;
+      expect(quality.segmented, isTrue);
+      expect(quality.format, 'hls_ts');
+      expect(spec.expectedSize, 0);
+      expect(
+        spec.networkPolicy!
+            .checkedUrl('https://video-play.drive.uc.cn/qv/key')
+            .host,
+        'video-play.drive.uc.cn',
+      );
+      await f.cleanups.release(spec.cleanup);
+      await f.cleanups.ready(spec.cleanup);
+      await f.cleanups.drain();
+      expect(f.cleanups.pendingCount, 0);
+    },
+  );
+
   for (final variant in [
-    'encrypted',
     'truncated',
     'foreign-segment',
     'foreign-map',

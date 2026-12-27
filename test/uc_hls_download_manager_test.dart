@@ -25,8 +25,11 @@ class _MediaAdapter implements HttpClientAdapter {
   ) async {
     calls.add(options);
     if (options.uri.path.endsWith('.m3u8')) {
+      final keyLine = mode == 'foreign-key'
+          ? '#EXT-X-KEY:METHOD=AES-128,URI="https://outside.example.com/enc.key"\n'
+          : '';
       return ResponseBody.fromString(
-        '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n'
+        '#EXTM3U\n#EXT-X-TARGETDURATION:2\n$keyLine#EXTINF:2,\n'
         '${mode == 'foreign' ? 'https://outside.example.com/part.ts' : 'part.ts'}\n#EXT-X-ENDLIST\n',
         200,
         headers: {
@@ -60,7 +63,13 @@ class _MediaAdapter implements HttpClientAdapter {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final mode in ['success', 'foreign', 'redirect', 'remote-source']) {
+  for (final mode in [
+    'success',
+    'foreign',
+    'foreign-key',
+    'redirect',
+    'remote-source',
+  ]) {
     test(
       'UC HLS manager keeps host policy through actual transfer: $mode',
       () async {
