@@ -840,3 +840,29 @@ docker exec asterlink-flutter bash -lc 'export PATH=/opt/flutter-copy/bin:$PATH;
   全仓 `flutter analyze --no-pub` 无问题；首轮因新测试 unused import 失败，移除后通过）。
 - 未做：`tool/verify.py full` 全量回归、四端真机手工走查、出包安装（本轮未要求）。
   并发解压/压缩的实机性能、批量密码在真实加密样本上的体验需在目标设备另验。
+
+### 2026-12-27：多并发/批量密码/导航常驻改动的双端出包与安装（`3046019`）
+
+- 提交 `3046019`「归档多并发与批量一次密码，传输文件夹内嵌导航常驻，文件导航进度」推到
+  `CrazyDnc/wenxi` 分支 `codex/archive-direct-20261225`；`check_public_files --staged` 无
+  findings。git push 遇 HTTP2 framing/sideband 抖动，`http.version=HTTP/1.1` 重试成功。
+  两个 `workflow_dispatch` 均 `official=false`，macOS 用 `architecture=x64`。
+- **macOS x64**：run 52042501433 的 attempt 1 在步骤 7（Build macOS client）成功后，
+  步骤 8（macos-smoke/打包）长时间无进展，被 60 分钟 job 超时取消（取消 run 的日志未上传，
+  无法定位；冒烟脚本自身只有 45s/35s 短超时，判断为 runner 偶发）。`rerun-failed-jobs`
+  的 attempt 2 一次全绿。artifact `macos-x64-test` id 17952947847（99,846,242 字节）：
+  DMG SHA-256 `4a89f8c2442f8cc197ca0da38e14d1ba062f343b3aeca52b13eeffa20c6ddb0f`
+  （53,374,412 字节）、ZIP `fc5caf6aa032f6d19e9995bd6b00395d7ad41f43fd6b20bfb7f0351684665e87`，
+  均与包内 `SHA256SUMS.txt` 一致；`hdiutil verify` VALID、`unzip -t` 通过。主程序 x86_64；
+  App.framework 含 `archiveConcurrent`、`local-files-archive-password-apply-all`、
+  `tab_navigator_observer`、`navigation_archives` 标记。备份上一版到
+  `.local/macos-backups/文析助手-2.6.0-before-archive-concurrency-20261227.app`；新
+  App.framework SHA 前缀 `16e9d675…`（上一版 `d86ebc6b…`），`codesign --verify --deep
+  --strict` 通过，已启动 PID 63114（2.6.0+260）。
+- **iOS arm64**：run 52042505831 步骤 1–10 成功；步骤 11 模拟器冒烟仍失败（与历次相同的
+  runner 问题，不影响已上传的 device IPA）。artifact `ios-arm64-unsigned-test`
+  id 17949278821（40,439,603 字节）；IPA 40,438,902 字节，SHA-256
+  `bf1198b3ddc3e47580b16152e9d45d01489d0045702d81d051c3b9e9f637e9a6`，与清单一致；
+  App 为 arm64，含上述四个新标记。**iPhone 当时未连接，用户选择暂缓安装**：IPA 保留在
+  `.local/ios-artifacts-20261227/run/`，Sideloadly 已打开该 IPA，连接解锁后即可安装；
+  手机端界面待实际确认。

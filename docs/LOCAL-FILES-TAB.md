@@ -232,4 +232,7 @@
   （导航常驻）与「文件」导航进度：新增/更新与相关回归套件在 Linux 容器串行通过，
   `verify.py source` 通过；download_selection / background_page / settings 的剩余失败均经
   HEAD 基线 worktree 对照确认为容器存量问题（详见
-  [本地加解压记录](ARCHIVE-EXTRACTION.md) 的当日验证记录）。尚未出包安装，四端真机走查待做。
+  [本地加解压记录](ARCHIVE-EXTRACTION.md) 的当日验证记录）。提交 `3046019` 已出双端测试包：
+  macOS x64 run 52042501433（attempt 2）全绿，DMG SHA-256 前缀 `4a89f8c2…`，本机备份替换
+  安装并启动（PID 63114）；iOS run 52042505831 设备包已产出（IPA SHA-256 前缀 `bf1198b3…`，
+  步骤 11 模拟器冒烟为已知 runner 问题），iPhone 未连接暂缓安装。四端真机走查待做。
