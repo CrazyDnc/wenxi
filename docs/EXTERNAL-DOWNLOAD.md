@@ -16,13 +16,35 @@
 wenxi://download?url=https%3A%2F%2Fexample.com%2Fapp.apk&name=app.apk
 ```
 
-`url` 是完整下载地址，`name` 为可选文件名，两者使用标准 URL 查询参数编码。已启动时会交给原窗口处理；未启动时会先启动软件。安装版和便携目录都可以通过命令行调用：
+`url` 是完整下载地址，`name` 为可选文件名，两者使用标准 URL 查询参数编码。还可选携带请求头，供 HLS 等需要 Referer/Cookie 的资源使用：
+
+```text
+wenxi://download?url=<编码后的m3u8地址>&name=video.ts&referer=<编码后的页面地址>&ua=<编码后的UA>&cookie=<编码后的Cookie>
+```
+
+`referer`/`ua`/`cookie` 分别写入 Referer/User-Agent/Cookie；也可用 `headers=<base64url(JSON)>` 一次传多个头。所有请求头经键白名单与长度校验（屏蔽 Host/Range 等传输头），非法 base64 静默忽略。已启动时会交给原窗口处理；未启动时会先启动软件。安装版和便携目录都可以通过命令行调用：
 
 ```powershell
 & 'D:\文析助手\asterlink.exe' --download 'https://example.com/app.apk'
 ```
 
 Windows 浏览器需要支持外部下载器配置或调用上述链接。该入口不修改默认浏览器，也不会接管所有网页链接。
+
+## 浏览器扩展嗅探交接（Chrome / 夸克电脑版）
+
+要在平时用的浏览器里直接嗅探网页视频并交给文析下载，可用开源嗅探扩展 [猫抓 cat-catch](https://github.com/xifangczy/cat-catch)（GPL-3.0，需 Chromium 93+）：
+
+1. **Chrome**：从 [Chrome 应用商店](https://chromewebstore.google.com/detail/cat-catch/jfedfbgedapdagkghmgibemcoggfppbb) 安装猫抓。
+2. **夸克电脑版**：Chromium 内核支持本地 CRX，从猫抓 [Releases](https://github.com/xifangczy/cat-catch/releases) 下载 crx，在扩展页打开开发者模式后侧载（夸克电脑版不能拖拽安装，按本地 CRX 教程加载）。
+3. 在猫抓设置里配置「调用程序 / 调用协议」，用[标签系统](https://o2bmm.gitbook.io/cat-catch/docs/tag.md)拼出 wenxi 调用链接，嗅探到 m3u8/mpd 后点下载图标即唤起文析：
+   - **Windows**：`cmd /c start "" "wenxi://download?url=${url|to:urlEncode}&name=${fullFileName|replace:\".m3u8\",\".ts\"|to:urlEncode}&referer=${initiator|to:urlEncode}"`
+   - **macOS**：`open "wenxi://download?url=${url|to:urlEncode}&name=${fullFileName|replace:\".m3u8\",\".ts\"|to:urlEncode}&referer=${initiator|to:urlEncode}"`
+   - `${initiator}` 是永远有值的来源地址（无 Referer 时回退页面域名）；需要登录态时再加 `&cookie=${cookie|to:urlEncode}`、`&ua=${userAgent|to:urlEncode}`。
+4. 文析弹出确认框（地址/Referer 已填好）→「添加下载」→ HLS 分片下载合并，支持 AES-128 与逐分片密钥轮换。
+
+实测：`https://cdn.theoplayer.com/video/big_buck_bunny_encrypted/stream-800/index.m3u8`（AES-128 密钥轮换）可完整下载解密为 TS。`https://test-streams.mux.dev/bbbAES/playlists/sample_aes/index.m3u8` 是 **SAMPLE-AES**，文析按设计提示在线播放、不支持下载；blob/DRM 流同样嗅探不到。
+
+**手机浏览器**（Chrome/夸克 App）不支持扩展：用文析内置浏览器（主界面地球按钮 / 资源链接「浏览器打开」）嗅探下载，或 Android「用其他应用下载 / 分享」把链接交给文析。
 
 ## 百度下载线程
 

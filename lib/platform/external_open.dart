@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../core/json.dart';
@@ -44,6 +45,7 @@ class ExternalOpenRequest {
         final uri = Uri.parse(launch);
         String target = launch, name = '', password = '';
         var resolve = false;
+        var schemeHeaders = const <String, String>{};
         if (uri.scheme == 'wenxi') {
           resolve = uri.host == 'resolve';
           require(
@@ -60,6 +62,7 @@ class ExternalOpenRequest {
           target = uri.queryParameters['url']!;
           name = uri.queryParameters['name'] ?? '';
           password = uri.queryParameters['pwd'] ?? '';
+          schemeHeaders = _schemeHeaders(uri);
         }
         if (resolve) {
           target = LinkParser.normalize(target);
@@ -77,6 +80,7 @@ class ExternalOpenRequest {
           else
             'uri': target,
           'name': name,
+          if (!resolve && schemeHeaders.isNotEmpty) 'headers': schemeHeaders,
         };
       } on Object {
         value = {
@@ -195,6 +199,35 @@ class ExternalOpenRequest {
       size += key.length + value.length;
     }
     return Map.unmodifiable(result);
+  }
+
+  /// Headers carried by a `wenxi://download` link so browser extensions can
+  /// hand off HLS streams with the page referer / user agent / cookie. The
+  /// generic [_headers] sanitizer still validates keys and sizes afterwards.
+  static Map<String, String> _schemeHeaders(Uri uri) {
+    final result = <String, String>{};
+    void put(String key, String? value) {
+      if (value != null && value.isNotEmpty) result[key] = value;
+    }
+
+    put('Referer', uri.queryParameters['referer']);
+    put('User-Agent', uri.queryParameters['ua']);
+    put('Cookie', uri.queryParameters['cookie']);
+    final encoded = uri.queryParameters['headers'];
+    if (encoded != null && encoded.isNotEmpty && encoded.length <= 12288) {
+      try {
+        final decoded = utf8.decode(base64Url.decode(encoded));
+        final map = jsonDecode(decoded);
+        if (map is Map) {
+          map.forEach((key, value) {
+            if (key is String && value is String) result[key] = value;
+          });
+        }
+      } catch (_) {
+        // Malformed header payloads are ignored, not fatal.
+      }
+    }
+    return result;
   }
 }
 

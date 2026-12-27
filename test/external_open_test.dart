@@ -39,6 +39,50 @@ void main() {
     expect(request({'launchUri': url}).downloadUrl, url);
   });
 
+  test('wenxi download links carry referer/ua/cookie and base64 headers', () {
+    const url = 'https://cdn.example.test/video/index.m3u8';
+    final encoded = base64Url.encode(
+      utf8.encode(jsonEncode({'X-Token': 'abc', 'Host': 'blocked.test'})),
+    );
+    final launch = Uri(
+      scheme: 'wenxi',
+      host: 'download',
+      queryParameters: {
+        'url': url,
+        'name': 'video.m3u8',
+        'referer': 'https://example.test/watch',
+        'ua': 'Mozilla/5.0 Test',
+        'cookie': 'sid=1',
+        'headers': encoded,
+      },
+    ).toString();
+    final parsed = request({'launchUri': launch});
+    expect(parsed.kind, ExternalOpenKind.download);
+    expect(parsed.uri, url);
+    expect(parsed.headers['Referer'], 'https://example.test/watch');
+    expect(parsed.headers['User-Agent'], 'Mozilla/5.0 Test');
+    expect(parsed.headers['Cookie'], 'sid=1');
+    expect(parsed.headers['X-Token'], 'abc');
+    // Transport headers stay blocked by the generic sanitizer.
+    expect(parsed.headers.containsKey('Host'), isFalse);
+  });
+
+  test('wenxi download ignores malformed base64 headers but keeps referer', () {
+    final launch = Uri(
+      scheme: 'wenxi',
+      host: 'download',
+      queryParameters: {
+        'url': 'https://example.test/a.m3u8',
+        'headers': '!!!not-base64!!!',
+        'referer': 'https://r.test',
+      },
+    ).toString();
+    final parsed = request({'launchUri': launch});
+    expect(parsed.kind, ExternalOpenKind.download);
+    expect(parsed.headers['Referer'], 'https://r.test');
+    expect(parsed.headers.containsKey('X-Token'), isFalse);
+  });
+
   test(
     'web resolve links preserve the complete URL and a separate password',
     () {
