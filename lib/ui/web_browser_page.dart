@@ -7,17 +7,11 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../app_services.dart';
 import '../domain/auth.dart' show WebLoginTarget;
+import '../domain/stream_names.dart';
 import 'common.dart';
 import 'parse_page.dart' show directDownloadDialog;
 
-/// True when a resource URL (or optional content type) looks like an HLS/DASH
-/// playback manifest. Shared by the request/resource sniffers and tests.
-bool isStreamUrl(String url, {String? contentType}) {
-  final path = (Uri.tryParse(url)?.path ?? url).toLowerCase();
-  if (path.endsWith('.m3u8') || path.endsWith('.mpd')) return true;
-  final type = contentType?.toLowerCase() ?? '';
-  return type.contains('mpegurl') || type.contains('dash+xml');
-}
+export '../domain/stream_names.dart' show isStreamUrl, streamSuggestedName;
 
 /// A playback manifest observed while browsing, with the context needed to
 /// fetch its segments (referer / user agent / cookies).
@@ -246,7 +240,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
       context,
       widget.services,
       initial: stream.url,
-      fileName: stream.label,
+      fileName: streamSuggestedName(stream.url, pageTitle: _title),
       headers: headers,
     );
   }
@@ -282,7 +276,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                       ListTile(
                         leading: const Icon(Icons.movie_outlined),
                         title: Text(
-                          stream.label,
+                          streamSuggestedName(stream.url, pageTitle: _title),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

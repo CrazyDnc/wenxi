@@ -24,6 +24,7 @@ import '../domain/github.dart';
 import '../domain/models.dart';
 import '../domain/ed2k.dart';
 import '../domain/resource_search.dart';
+import '../domain/stream_names.dart';
 import 'cloud_command_page.dart';
 import '../platform/file_access.dart';
 import '../platform/document_actions.dart';
@@ -2120,8 +2121,14 @@ class _DirectDialogState extends State<_DirectDialog> {
         return 'download.bin';
       }
     }
-    return Uri.tryParse(widget.initial)?.pathSegments.lastOrNull ??
+    final name =
+        Uri.tryParse(widget.initial)?.pathSegments.lastOrNull ??
         'download.bin';
+    // Manifest links often end in generic names (index.m3u8); suggest the
+    // parent directory instead so the download gets a meaningful file name.
+    return isStreamUrl(widget.initial)
+        ? streamSuggestedName(widget.initial)
+        : name;
   }
 
   late final url = TextEditingController(text: widget.initial);

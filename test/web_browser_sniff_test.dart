@@ -47,6 +47,56 @@ void main() {
     });
   });
 
+  group('streamSuggestedName', () {
+    test('uses the page title for generic manifest names', () {
+      expect(
+        streamSuggestedName(
+          'https://cdn.example.com/video/index.m3u8?token=1',
+          pageTitle: '某部电影 - 在线观看',
+        ),
+        '某部电影 - 在线观看.m3u8',
+      );
+      expect(
+        streamSuggestedName(
+          'https://cdn.example.com/stream-800/master.m3u8',
+          pageTitle: 'Big Buck Bunny',
+        ),
+        'Big Buck Bunny.m3u8',
+      );
+    });
+
+    test('keeps a descriptive manifest file name', () {
+      expect(
+        streamSuggestedName(
+          'https://cdn.example.com/videos/旅行日记-第一集.m3u8',
+          pageTitle: '站点首页',
+        ),
+        '旅行日记-第一集.m3u8',
+      );
+    });
+
+    test('falls back to the parent folder or host when no title is known', () {
+      expect(
+        streamSuggestedName('https://cdn.example.com/stream-800/index.m3u8'),
+        'stream-800.m3u8',
+      );
+      expect(
+        streamSuggestedName('https://cdn.example.com/index.m3u8'),
+        'cdn.example.com.m3u8',
+      );
+    });
+
+    test('keeps the dash extension and sanitizes unsafe title characters', () {
+      expect(
+        streamSuggestedName(
+          'https://cdn.example.com/manifest.mpd',
+          pageTitle: 'a/b:c*?',
+        ),
+        'a_b_c__.mpd',
+      );
+    });
+  });
+
   testWidgets('openWebBrowser rejects non-HTTP links without navigating', (
     tester,
   ) async {
@@ -139,6 +189,13 @@ void main() {
       await tester.tap(find.text('用文析下载').first);
       await tester.pumpAndSettle();
       expect(find.text('新建下载'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('direct-download-name')))
+            .controller!
+            .text,
+        '示例页面.m3u8',
+      );
       expect(
         tester
             .widget<TextField>(find.byKey(const Key('direct-download-url')))

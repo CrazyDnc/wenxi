@@ -38,12 +38,14 @@ Windows 浏览器需要支持外部下载器配置或调用上述链接。该入
 2. **夸克电脑版**：Chromium 内核支持本地 CRX，从猫抓 [Releases](https://github.com/xifangczy/cat-catch/releases) 下载 crx，在扩展页打开开发者模式后侧载（夸克电脑版不能拖拽安装，按本地 CRX 教程加载）。
 3. 在猫抓设置（扩展选项页）左侧「**调用程序**」区块：打开「启用」开关，在参数框填入 wenxi 调用链接模板。猫抓点「调用程序」图标时会把模板当 URL 导航（`chrome.tabs.update`），由系统 `wenxi://` 协议唤起文析，**Windows/macOS 通用同一条**：
    ```text
-   wenxi://download?url=${url|to:urlEncode}&name=${fullFileName|replace:".m3u8",".ts"|to:urlEncode}&referer=${initiator|to:urlEncode}
+   wenxi://download?url=${url|to:urlEncode}&name=${title|filter:"_"|to:urlEncode}&referer=${initiator|to:urlEncode}
    ```
-   - 用[标签系统](https://o2bmm.gitbook.io/cat-catch/docs/tag.md)替换：`${url}` 资源地址、`${initiator}` 永远有值的来源地址（无 Referer 时回退页面域名）、`${fullFileName}` 文件名；`|to:urlEncode` 做 URL 编码。
+   - 用[标签系统](https://o2bmm.gitbook.io/cat-catch/docs/tag.md)替换：`${url}` 资源地址、`${initiator}` 永远有值的来源地址（无 Referer 时回退页面域名）、`${title}` 页面标题（`|filter:"_"` 把非法文件名字符换成下划线）；`|to:urlEncode` 做 URL 编码。用 `${title}` 可让下载文件按网页标题**自动命名**（HLS 引擎自动把扩展名改成 `.ts`/`.mp4`）；也可以继续用 `${fullFileName}` 取资源地址自身的文件名。
    - 需要登录态时再加 `&cookie=${cookie|to:urlEncode}`、`&ua=${userAgent|to:urlEncode}`。
    - 也可改用「URL Protocol m3u8dl」区块自定义协议，原理相同。
 4. 文析弹出确认框（地址/Referer 已填好）→「添加下载」→ HLS 分片下载合并，支持 AES-128 与逐分片密钥轮换。
+
+**内置浏览器自动命名**：内置浏览器嗅探到 m3u8/mpd 后，「用文析下载」的默认文件名按页面标题生成；如果资源地址本身是描述性文件名（如 `旅行日记-第一集.m3u8`）就用它，`index.m3u8`/`playlist.m3u8` 这类通用名才回退到页面标题／上级目录名／站点域名，下载完成后扩展名自动变为 `.ts`/`.mp4`。
 
 实测：`https://cdn.theoplayer.com/video/big_buck_bunny_encrypted/stream-800/index.m3u8`（AES-128 密钥轮换）可完整下载解密为 TS。`https://test-streams.mux.dev/bbbAES/playlists/sample_aes/index.m3u8` 是 **SAMPLE-AES**，文析按设计提示在线播放、不支持下载；blob/DRM 流同样嗅探不到。
 
