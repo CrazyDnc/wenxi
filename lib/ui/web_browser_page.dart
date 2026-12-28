@@ -13,6 +13,22 @@ import 'parse_page.dart' show directDownloadDialog;
 
 export '../domain/stream_names.dart' show isStreamUrl, streamSuggestedName;
 
+/// Shell-owned overlay navigator used on wide (rail) layouts so the desktop
+/// left navigation stays visible while the in-app browser is open. Null on
+/// narrow layouts, which push the browser on the regular navigator instead.
+final GlobalKey<NavigatorState> shellBrowserNavigatorKey =
+    GlobalKey<NavigatorState>();
+
+Future<void> _pushBrowser(BuildContext context, Widget page) {
+  final route = MaterialPageRoute<void>(builder: (_) => page);
+  final shell = shellBrowserNavigatorKey.currentState;
+  // On the rail layout the browser lives above the content area, below the
+  // rail; elsewhere it covers the shell like any other full-screen page.
+  return shell != null
+      ? shell.push<void>(route)
+      : Navigator.of(context).push<void>(route);
+}
+
 /// A playback manifest observed while browsing, with the context needed to
 /// fetch its segments (referer / user agent / cookies).
 class SniffedStream {
@@ -41,19 +57,16 @@ Future<void> openWebBrowser(
     message(context, '无法在内置浏览器打开该链接，可复制后重试');
     return;
   }
-  await Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      builder: (_) => WebBrowserPage(services, initialUrl: uri, title: title),
-    ),
+  await _pushBrowser(
+    context,
+    WebBrowserPage(services, initialUrl: uri, title: title),
   );
 }
 
 /// Opens the in-app browser at a blank page with the address bar focused, so
 /// the user can type any URL directly (browser as a standalone entry).
 Future<void> openWebBrowserHome(BuildContext context, AppServices services) {
-  return Navigator.of(context).push<void>(
-    MaterialPageRoute(builder: (_) => WebBrowserPage(services)),
-  );
+  return _pushBrowser(context, WebBrowserPage(services));
 }
 
 class WebBrowserPage extends StatefulWidget {

@@ -345,6 +345,18 @@ class _MainShellState extends State<MainShell>
       }
     });
   });
+  // Depth of the shell overlay navigator that hosts the in-app browser on
+  // wide (rail) layouts. Zero when the browser is closed or on narrow layouts.
+  int _browserDepth = 0;
+  late final TabNavigatorObserver _browserObserver = TabNavigatorObserver((
+    depth,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && depth != _browserDepth) {
+        setState(() => _browserDepth = depth);
+      }
+    });
+  });
   static const titles = ['分享解析', '资源', '网盘列表', '传输管理', '本地文件', '我的'];
 
   Widget _retainedTab(int index, Widget Function() builder) {
@@ -369,6 +381,7 @@ class _MainShellState extends State<MainShell>
 
   void _selectTab(int index) {
     if (index == selected) return;
+    _dismissShellBrowser();
     FocusManager.instance.primaryFocus?.unfocus();
     DiagnosticLog.event(
       'ui.tab',
@@ -384,6 +397,15 @@ class _MainShellState extends State<MainShell>
       },
     );
     setState(() => selected = index);
+  }
+
+  /// Closes the in-app browser that lives in the shell overlay navigator
+  /// (wide layouts keep the left rail visible around it).
+  void _dismissShellBrowser() {
+    final navigator = shellBrowserNavigatorKey.currentState;
+    if (navigator != null && _browserDepth > 0) {
+      navigator.popUntil((route) => route.isFirst);
+    }
   }
 
   void _swipePage(DragEndDetails details) {
@@ -576,6 +598,7 @@ class _MainShellState extends State<MainShell>
           final url = request.downloadUrl;
           if (url != null) {
             widget.services.transferTab.value = 0;
+            _dismissShellBrowser();
             setState(() => selected = 3);
             await directDownloadDialog(
               context,
@@ -586,6 +609,7 @@ class _MainShellState extends State<MainShell>
               external: true,
             );
           } else {
+            _dismissShellBrowser();
             setState(() => selected = 0);
             widget.services.sharedText.value = null;
             widget.services.sharedText.value = request.sharedText;
@@ -623,6 +647,7 @@ class _MainShellState extends State<MainShell>
     if (!mounted || suggestion == null || _usingClipboard) return;
     _usingClipboard = true;
     try {
+      _dismissShellBrowser();
       setState(() => selected = 0);
       unawaited(widget.services.clipboard.acknowledge(suggestion));
       // Let the parser become active when opening from another tab.
@@ -638,6 +663,7 @@ class _MainShellState extends State<MainShell>
 
   void _shared() {
     if (mounted && widget.services.sharedText.value?.isNotEmpty == true) {
+      _dismissShellBrowser();
       setState(() => selected = 0);
     }
   }
@@ -648,6 +674,7 @@ class _MainShellState extends State<MainShell>
     // Jumping to the transfer tab from a notification lands on the list,
     // not inside a folder view the user opened earlier.
     _transfersNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+    _dismissShellBrowser();
     setState(() => selected = 3);
     DiagnosticLog.event('ui.tab', fields: {'tab': 'downloads'});
   }
@@ -659,6 +686,7 @@ class _MainShellState extends State<MainShell>
     _returningToBrowser = true;
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).popUntil((route) => route.isFirst);
+    _dismissShellBrowser();
     setState(() => selected = 0);
     try {
       await Navigator.of(context).push<void>(
@@ -683,6 +711,7 @@ class _MainShellState extends State<MainShell>
   void _showResources() {
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
+    _dismissShellBrowser();
     setState(() => selected = 1);
     DiagnosticLog.event('ui.tab', fields: {'tab': 'resources'});
   }
@@ -690,6 +719,7 @@ class _MainShellState extends State<MainShell>
   void _showLocalFiles() {
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
+    _dismissShellBrowser();
     setState(() => selected = 4);
     DiagnosticLog.event('ui.tab', fields: {'tab': 'files'});
   }
@@ -714,6 +744,7 @@ class _MainShellState extends State<MainShell>
         ),
       );
       if (!mounted || text == null || text.isEmpty) return;
+      _dismissShellBrowser();
       setState(() => selected = 0);
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
@@ -1167,6 +1198,7 @@ class _MainShellState extends State<MainShell>
         ): () =>
             _selectTab(_navigationTabs[i]),
       const SingleActivator(LogicalKeyboardKey.keyL, control: true): () {
+        _dismissShellBrowser();
         setState(() => selected = 0);
         parseKey.currentState?.focusInput();
       },
@@ -1357,6 +1389,7 @@ class _MainShellState extends State<MainShell>
                                           }
                                         },
                                         onParseShare: () {
+                                          _dismissShellBrowser();
                                           setState(() => selected = 0);
                                           WidgetsBinding.instance
                                               .addPostFrameCallback((_) {
@@ -1415,10 +1448,15 @@ class _MainShellState extends State<MainShell>
                     canPop:
                         !_hiddenResourcePage &&
                         !(selected == 2 && _cloudBrowserDepth > 0) &&
-                        !(selected == 3 && _transferFolderDepth > 0),
+                        !(selected == 3 && _transferFolderDepth > 0) &&
+                        _browserDepth == 0,
                     onPopInvokedWithResult: (didPop, _) {
                       if (didPop) return;
-                      if (_hiddenResourcePage) {
+                      if (_browserDepth > 0) {
+                        // The in-app browser sits in the shell overlay
+                        // navigator above the tab content on wide layouts.
+                        shellBrowserNavigatorKey.currentState?.maybePop();
+                      } else if (_hiddenResourcePage) {
                         _selectTab(0);
                       } else if (selected == 2 && _cloudBrowserDepth > 0) {
                         // System back only reaches the root navigator; hand
@@ -1434,7 +1472,30 @@ class _MainShellState extends State<MainShell>
                         ? Row(
                             children: [
                               _navigation(context, rail: true),
-                              Expanded(child: content),
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    content,
+                                    // The in-app browser is pushed here so the
+                                    // desktop navigation rail stays fixed.
+                                    Positioned.fill(
+                                      child: Offstage(
+                                        offstage: _browserDepth == 0,
+                                        child: Navigator(
+                                          key: shellBrowserNavigatorKey,
+                                          observers: [_browserObserver],
+                                          onGenerateRoute: (settings) =>
+                                              MaterialPageRoute<void>(
+                                                settings: settings,
+                                                builder: (_) =>
+                                                    const SizedBox.shrink(),
+                                              ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ],
                           )
                         : content,

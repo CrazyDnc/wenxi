@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:asterlink/main.dart';
+import 'package:asterlink/ui/app_navigation.dart';
 import 'package:asterlink/ui/web_browser_page.dart';
 
 import 'browser_test_support.dart';
@@ -268,6 +269,58 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(WebBrowserPage), findsOneWidget);
       expect(find.byKey(const Key('web-browser-address')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+      var closed = false;
+      final close = fixture.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 300 && !closed; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await close;
+    }
+  });
+
+  testWidgets('desktop rail stays visible while the in-app browser is open', (
+    tester,
+  ) async {
+    final previous = InAppWebViewPlatform.instance;
+    InAppWebViewPlatform.instance = MockWebPlatform();
+    final fixture = await BrowserUiFixture.create();
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    try {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpWidget(AsterLinkApp(fixture.services, initialTab: 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(AppNavigation), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('open-web-browser')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(WebBrowserPage), findsOneWidget);
+      // The desktop rail must not be covered by the browser route.
+      expect(find.byKey(const Key('navigation-rail-surface')), findsOneWidget);
+      expect(find.byKey(const ValueKey('navigation-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('navigation-3')), findsOneWidget);
+
+      // Choosing another destination from the rail closes the browser first.
+      await tester.tap(find.byKey(const ValueKey('navigation-3')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(WebBrowserPage), findsNothing);
+      expect(
+        tester
+            .widget<AppNavigation>(find.byType(AppNavigation))
+            .selectedIndex,
+        3,
+      );
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
