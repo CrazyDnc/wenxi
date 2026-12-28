@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import '../core/json.dart';
 
@@ -177,4 +180,45 @@ class HlsPlaylist {
     }
     return iv;
   }
+}
+
+/// Stable digest of a media playlist for deciding whether a paused download
+/// can continue from its saved segment index.
+///
+/// Origins commonly re-sign every media and key URL on each playlist fetch
+/// (a fresh path token or query signature). The signed URLs differ while the
+/// media does not, so URLs are reduced to their stable shape: scheme, host,
+/// directory and file extension. Query strings and fragments, where tokens
+/// usually live, are deliberately left out. The segment order, IVs and the
+/// container shape still identify the playlist content.
+String hlsFingerprint(String playlistUrl, HlsMedia media) {
+  String shape(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return value;
+    final path = uri.path;
+    final slash = path.lastIndexOf('/');
+    final name = slash >= 0 ? path.substring(slash + 1) : path;
+    final dot = name.lastIndexOf('.');
+    final extension = dot > 0 ? name.substring(dot).toLowerCase() : '';
+    final directory = slash >= 0 ? path.substring(0, slash + 1) : '';
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme}://${uri.host}$port$directory*$extension';
+  }
+
+  return sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            shape(playlistUrl),
+            media.fragmentedMp4,
+            for (final segment in media.segments)
+              [
+                shape(segment.url),
+                if (segment.key != null)
+                  [shape(segment.key!.uri), segment.key!.iv],
+              ],
+          ]),
+        ),
+      )
+      .toString();
 }

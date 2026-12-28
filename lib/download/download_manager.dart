@@ -3547,12 +3547,7 @@ class DownloadManager extends ChangeNotifier {
           (ucVideo.format == 'hls_mp4') == media.fragmentedMp4,
       'UC 可播放版本的保存格式已变化，请重新创建下载任务',
     );
-    final fingerprint = sha256
-        .convert(utf8.encode(jsonEncode([
-          for (final segment in media.segments)
-            [segment.url, segment.key?.uri, segment.key?.iv],
-        ])))
-        .toString();
+    final fingerprint = hlsFingerprint(playlist.url, media);
     final extension = media.fragmentedMp4 ? '.mp4' : '.ts';
     final spec = task.spec.copyWith(
       fileName: '${p.basenameWithoutExtension(task.spec.fileName)}$extension',
@@ -3563,7 +3558,15 @@ class DownloadManager extends ChangeNotifier {
     final directory = engine.taskDirectory(id);
     final output = target?.file ?? File(p.join(directory.path, 'payload.hls'));
     var index = task.hls.integer('index'), retained = task.hls.integer('bytes');
-    if (task.hls.str('fingerprint') != fingerprint ||
+    final savedFingerprint = task.hls.str('fingerprint');
+    // Fingerprints written before version 2 hashed the signed segment URLs
+    // themselves. Those URLs rotate between playlist fetches without changing
+    // the media, so accept the existing checkpoint once and save a stable
+    // fingerprint with it instead of discarding the user's progress.
+    final legacyFingerprint =
+        task.hls.integer('version') < 2 && savedFingerprint.isNotEmpty;
+    final sameMedia = savedFingerprint == fingerprint || legacyFingerprint;
+    if (!sameMedia ||
         !await output.exists() ||
         await output.length() < retained ||
         index > media.segments.length) {
@@ -3579,7 +3582,12 @@ class DownloadManager extends ChangeNotifier {
       'downloaded': retained,
       'phase': '下载视频分片',
       'payloadReady': false,
-      'hls': {'fingerprint': fingerprint, 'index': index, 'bytes': retained},
+      'hls': {
+        'fingerprint': fingerprint,
+        'version': 2,
+        'index': index,
+        'bytes': retained,
+      },
     });
     final speedClock = Stopwatch()..start();
     var received = 0;
@@ -3665,6 +3673,7 @@ class DownloadManager extends ChangeNotifier {
               'phase': '视频分片 ${index + 1}/${media.segments.length}',
               'hls': {
                 'fingerprint': fingerprint,
+                'version': 2,
                 'index': index + 1,
                 'bytes': retained,
               },

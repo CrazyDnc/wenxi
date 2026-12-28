@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,25 @@ import 'package:asterlink/platform/native_engine.dart';
 import 'support.dart';
 
 class _LocalHttp extends HttpOverrides {}
+
+DownloadManager _managerFor(
+  Directory root,
+  StateStore store,
+  TransferHttp http,
+) => DownloadManager(
+  store: store,
+  engine: GopeedEngine(
+    FakeNative(),
+    store,
+    Vault(store),
+    Directory(p.join(root.path, 'native')),
+    Directory(p.join(root.path, 'cache')),
+  ),
+  files: FakeFiles(Directory(p.join(root.path, 'saved'))),
+  cleanups: CleanupOutbox(store, FakeHttp()),
+  http: http,
+  refreshSource: (_) async => throw StateError('No cloud source'),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -289,4 +309,221 @@ void main() {
       'https://example.com/high.m3u8',
     );
   });
+
+  test(
+    'HLS resume migrates a legacy signed-URL fingerprint instead of restarting',
+    () async {
+      HttpOverrides.global = _LocalHttp();
+      final root = await Directory.systemTemp.createTemp('hls-legacy-');
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final a = List<int>.generate(2000, (i) => i % 251);
+      final b = List<int>.generate(1500, (i) => (i * 13) % 256);
+      var firstRequests = 0;
+      var failSecond = true;
+      server.listen((request) async {
+        try {
+          final path = request.uri.path;
+          if (path == '/index.m3u8') {
+            request.response.write(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:4\n'
+              '#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n',
+            );
+          } else if (path == '/a.ts') {
+            firstRequests++;
+            request.response.add(a);
+          } else if (path == '/b.ts') {
+            if (failSecond) {
+              request.response.statusCode = HttpStatus.serviceUnavailable;
+            } else {
+              request.response.add(b);
+            }
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+          }
+        } finally {
+          await request.response.close();
+        }
+      });
+      final store = StateStore.memory({'settings': {'retries': 0}});
+      var http = TransferHttp();
+      var manager = _managerFor(root, store, http);
+      addTearDown(() async {
+        await manager.close();
+        manager.dispose();
+        http.dio.close(force: true);
+        await server.close(force: true);
+        await root.delete(recursive: true);
+        HttpOverrides.global = null;
+      });
+      await manager.initialize();
+      final id = await manager.enqueue(
+        DownloadSpec(
+          url: 'http://127.0.0.1:${server.port}/index.m3u8',
+          fileName: 'movie.m3u8',
+        ),
+      );
+      await until(
+        () => !manager.task(id)!.active && manager.activeCount == 0,
+      );
+      expect(manager.task(id)!.status, DownloadStatus.failed);
+      expect(manager.task(id)!.hls.integer('index'), 1);
+      expect(firstRequests, 1);
+
+      // Rewrite the saved checkpoint into the version 1 shape: no version
+      // marker and a fingerprint hashed from the old signed segment URLs.
+      final data =
+          jsonDecode(jsonEncode(store.data)) as Map<String, dynamic>;
+      final tasks = data['tasks'] as List;
+      final legacy = Map<String, dynamic>.from(tasks.single as Map);
+      final hls = Map<String, dynamic>.from(legacy['hls'] as Map);
+      hls.remove('version');
+      hls['fingerprint'] = 'a' * 64;
+      legacy['hls'] = hls;
+      data['tasks'] = [legacy];
+      await manager.close();
+      manager.dispose();
+      http.dio.close(force: true);
+      store.dispose();
+
+      final restored = StateStore.memory(data);
+      http = TransferHttp();
+      manager = _managerFor(root, restored, http);
+      await manager.initialize();
+      expect(manager.task(id)!.status, DownloadStatus.failed);
+      expect(manager.task(id)!.hls.integer('index'), 1);
+      failSecond = false;
+      await manager.resume(id);
+      await until(
+        () => !manager.task(id)!.active && manager.activeCount == 0,
+      );
+      final task = manager.task(id)!;
+      expect(task.status, DownloadStatus.completed, reason: task.error);
+      expect(await File(task.savedPath!).readAsBytes(), [...a, ...b]);
+      expect(firstRequests, 1);
+      expect(task.hls.integer('version'), 2);
+    },
+  );
+
+  test('HLS fingerprint ignores rotating signatures in segment URLs', () {
+    final first = HlsPlaylist.media(
+      'https://cdn.example/v/index.m3u8',
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="sign-1.key",'
+      'IV=0x00000000000000000000000000000001\n'
+      '#EXTINF:4,\nseg-1.ts\n#EXT-X-ENDLIST\n',
+    );
+    final second = HlsPlaylist.media(
+      'https://cdn.example/v/index.m3u8',
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="sign-2.key",'
+      'IV=0x00000000000000000000000000000001\n'
+      '#EXTINF:4,\nseg-2.ts\n#EXT-X-ENDLIST\n',
+    );
+    expect(
+      hlsFingerprint('https://cdn.example/v/index.m3u8', first),
+      hlsFingerprint('https://cdn.example/v/index.m3u8', second),
+    );
+    final otherIv = HlsPlaylist.media(
+      'https://cdn.example/v/index.m3u8',
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="sign-1.key",'
+      'IV=0x00000000000000000000000000000002\n'
+      '#EXTINF:4,\nseg-1.ts\n#EXT-X-ENDLIST\n',
+    );
+    expect(
+      hlsFingerprint('https://cdn.example/v/index.m3u8', first),
+      isNot(hlsFingerprint('https://cdn.example/v/index.m3u8', otherIv)),
+    );
+  });
+
+  test(
+    'HLS resume keeps progress when the playlist re-signs segment URLs',
+    () async {
+      HttpOverrides.global = _LocalHttp();
+      final root = await Directory.systemTemp.createTemp('hls-rotate-');
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final a = List<int>.generate(2000, (i) => i % 251);
+      final b = List<int>.generate(1500, (i) => (i * 13) % 256);
+      var generation = 0;
+      var firstRequests = 0;
+      var secondRequests = 0;
+      var failSecond = true;
+      server.listen((request) async {
+        try {
+          final path = request.uri.path;
+          if (path == '/index.m3u8') {
+            generation++;
+            request.response.write(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:4\n'
+              '#EXTINF:4,\na-$generation.ts\n'
+              '#EXTINF:4,\nb-$generation.ts\n#EXT-X-ENDLIST\n',
+            );
+          } else if (path == '/a-$generation.ts') {
+            firstRequests++;
+            request.response.add(a);
+          } else if (path == '/b-$generation.ts') {
+            secondRequests++;
+            if (failSecond) {
+              request.response.statusCode = HttpStatus.serviceUnavailable;
+            } else {
+              request.response.add(b);
+            }
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+          }
+        } finally {
+          await request.response.close();
+        }
+      });
+      final store = StateStore.memory({'settings': {'retries': 0}});
+      final http = TransferHttp();
+      final manager = DownloadManager(
+        store: store,
+        engine: GopeedEngine(
+          FakeNative(),
+          store,
+          Vault(store),
+          Directory(p.join(root.path, 'native')),
+          Directory(p.join(root.path, 'cache')),
+        ),
+        files: FakeFiles(Directory(p.join(root.path, 'saved'))),
+        cleanups: CleanupOutbox(store, FakeHttp()),
+        http: http,
+        refreshSource: (_) async => throw StateError('No cloud source'),
+      );
+      addTearDown(() async {
+        await manager.close();
+        manager.dispose();
+        http.dio.close(force: true);
+        await server.close(force: true);
+        await root.delete(recursive: true);
+        HttpOverrides.global = null;
+      });
+      await manager.initialize();
+      final id = await manager.enqueue(
+        DownloadSpec(
+          url: 'http://127.0.0.1:${server.port}/index.m3u8',
+          fileName: 'movie.m3u8',
+        ),
+      );
+      await until(
+        () => !manager.task(id)!.active && manager.activeCount == 0,
+      );
+      var task = manager.task(id)!;
+      expect(task.status, DownloadStatus.failed);
+      expect(task.hls.integer('index'), 1);
+      expect(firstRequests, 1);
+      final before = task.hls.str('fingerprint');
+
+      failSecond = false;
+      await manager.resume(id);
+      await until(
+        () => !manager.task(id)!.active && manager.activeCount == 0,
+      );
+      task = manager.task(id)!;
+      expect(task.status, DownloadStatus.completed, reason: task.error);
+      expect(await File(task.savedPath!).readAsBytes(), [...a, ...b]);
+      expect(firstRequests, 1);
+      expect(secondRequests, 2);
+      expect(task.hls.str('fingerprint'), before);
+      expect(task.hls.integer('version'), 2);
+    },
+  );
 }
