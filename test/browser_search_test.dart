@@ -161,7 +161,10 @@ void main() {
   Future<void> menu(WidgetTester tester, String file, String action) async {
     await tester.tap(find.byTooltip('$file操作'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(action));
+    final target = find.text(action);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
     await tester.pumpAndSettle();
     if (action == '收藏') {
       await tester.tap(find.byKey(const Key('favorite-details-save')));

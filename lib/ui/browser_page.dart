@@ -1656,11 +1656,11 @@ class _BrowserPageState extends State<BrowserPage> {
                 title: Text(file.displayName, maxLines: 2),
                 subtitle: _fileMetadata(file),
               ),
-              if (_hit(file) != null)
+              if (file.isDirectory)
                 ListTile(
-                  leading: const Icon(CupertinoIcons.folder),
-                  title: const Text('打开所在文件夹'),
-                  onTap: () => Navigator.pop(context, 'locate'),
+                  leading: const Icon(CupertinoIcons.folder_open),
+                  title: const Text('打开文件夹'),
+                  onTap: () => Navigator.pop(context, 'open'),
                 ),
               if (!file.isDirectory)
                 ListTile(
@@ -1668,20 +1668,12 @@ class _BrowserPageState extends State<BrowserPage> {
                   title: const Text('预览 / 文件详情'),
                   onTap: () => Navigator.pop(context, 'preview'),
                 ),
-              ListTile(
-                leading: Icon(
-                  widget.services.favorites.contains(session, file)
-                      ? CupertinoIcons.star_fill
-                      : CupertinoIcons.star,
-                  color: const Color(0xffe6a23c),
+              if (_hit(file) != null)
+                ListTile(
+                  leading: const Icon(CupertinoIcons.folder),
+                  title: const Text('打开所在文件夹'),
+                  onTap: () => Navigator.pop(context, 'locate'),
                 ),
-                title: Text(
-                  widget.services.favorites.contains(session, file)
-                      ? '取消收藏'
-                      : '收藏',
-                ),
-                onTap: () => Navigator.pop(context, 'favorite'),
-              ),
               if (_provider.canDownloadFile(session, file))
                 ListTile(
                   leading: const Icon(CupertinoIcons.arrow_down_circle),
@@ -1694,12 +1686,6 @@ class _BrowserPageState extends State<BrowserPage> {
                   leading: const Icon(CupertinoIcons.folder),
                   title: const Text('下载到…'),
                   onTap: () => Navigator.pop(context, 'download-to'),
-                ),
-              if (file.isDirectory || _provider.canDownloadFile(session, file))
-                ListTile(
-                  leading: const Icon(Icons.bolt_rounded),
-                  title: const Text('跨盘传输'),
-                  onTap: () => Navigator.pop(context, 'rapid-transfer'),
                 ),
               if (canDownloadUcPlayable(session, file))
                 ListTile(
@@ -1714,6 +1700,11 @@ class _BrowserPageState extends State<BrowserPage> {
                   title: const Text('复制下载链接'),
                   onTap: () => Navigator.pop(context, 'copy'),
                 ),
+              ListTile(
+                leading: const Icon(CupertinoIcons.doc_on_doc),
+                title: const Text('复制文件名'),
+                onTap: () => Navigator.pop(context, 'copy-name'),
+              ),
               if (session.mode == BrowseMode.share &&
                   session.platform != CloudPlatform.lanzou &&
                   session.platform != CloudPlatform.ctfile &&
@@ -1756,12 +1747,62 @@ class _BrowserPageState extends State<BrowserPage> {
                     onTap: () => Navigator.pop(context, 'delete'),
                   ),
               ],
+              if (file.isDirectory || _provider.canDownloadFile(session, file))
+                ListTile(
+                  leading: const Icon(Icons.bolt_rounded),
+                  title: const Text('跨盘传输'),
+                  onTap: () => Navigator.pop(context, 'rapid-transfer'),
+                ),
+              ListTile(
+                leading: Icon(
+                  widget.services.favorites.contains(session, file)
+                      ? CupertinoIcons.star_fill
+                      : CupertinoIcons.star,
+                  color: const Color(0xffe6a23c),
+                ),
+                title: Text(
+                  widget.services.favorites.contains(session, file)
+                      ? '取消收藏'
+                      : '收藏',
+                ),
+                onTap: () => Navigator.pop(context, 'favorite'),
+              ),
+              ListTile(
+                leading: const Icon(CupertinoIcons.checkmark_circle),
+                title: Text(
+                  selected.contains(_fileKey(file)) ? '取消选择此项' : '选择此项',
+                ),
+                onTap: () => Navigator.pop(context, 'select'),
+              ),
+              if (_selecting)
+                ListTile(
+                  leading: const Icon(CupertinoIcons.xmark_circle),
+                  title: const Text('退出多选'),
+                  onTap: () => Navigator.pop(context, 'clear-selection'),
+                ),
             ],
           ),
         ),
       ),
     );
-    if (action != null && mounted) await _operate(action, [file]);
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'open':
+        if (AliyunShareLink.isFastTransfer(session)) {
+          await _operate('save', items);
+        } else {
+          _enter(file);
+        }
+      case 'copy-name':
+        await widget.services.copyText(file.name);
+        if (mounted) message(context, '文件名已复制');
+      case 'select':
+        _toggle(file);
+      case 'clear-selection':
+        _finishSelection();
+      default:
+        await _operate(action, [file]);
+    }
   }
 
   List<CloudFile> _contextFiles(CloudFile file) =>
