@@ -1548,6 +1548,25 @@ class _DownloadsPageState extends State<DownloadsPage>
                               : secondary(context),
                         ),
                       ),
+                    if (running &&
+                        task.error.isEmpty &&
+                        task.phase.isNotEmpty &&
+                        !task.needsUcAuthorization &&
+                        task.speed > 0)
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '${formatBytes(task.speed)}/s',
+                          key: ValueKey('download-speed-${task.id}'),
+                          maxLines: 1,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: secondary(context),
+                          ),
+                        ),
+                      ),
                     if (downloadEta(task) case final eta?)
                       Text(
                         eta,
