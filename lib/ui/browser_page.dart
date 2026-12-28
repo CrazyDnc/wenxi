@@ -1817,14 +1817,6 @@ class _BrowserPageState extends State<BrowserPage> {
           label: '下载到…',
           icon: CupertinoIcons.folder,
         ),
-      if (files.every(
-        (f) => f.isDirectory || _provider.canDownloadFile(session, f),
-      ))
-        AppMenuAction(
-          value: 'rapid-transfer',
-          label: '跨盘传输$count',
-          icon: Icons.bolt_rounded,
-        ),
       if (single && canDownloadUcPlayable(session, file))
         const AppMenuAction(
           value: 'uc-playable',
@@ -1837,20 +1829,12 @@ class _BrowserPageState extends State<BrowserPage> {
           label: '复制下载链接',
           icon: CupertinoIcons.link,
         ),
-      if (single) ...[
+      if (single)
         const AppMenuAction(
           value: 'copy-name',
           label: '复制文件名',
           icon: CupertinoIcons.doc_on_doc,
         ),
-        AppMenuAction(
-          value: 'favorite',
-          label: widget.services.favorites.contains(session, file)
-              ? '取消收藏'
-              : '收藏',
-          icon: CupertinoIcons.star,
-        ),
-      ],
       if (canSave)
         AppMenuAction(
           value: 'save',
@@ -1884,6 +1868,22 @@ class _BrowserPageState extends State<BrowserPage> {
             destructive: true,
           ),
       ],
+      if (files.every(
+        (f) => f.isDirectory || _provider.canDownloadFile(session, f),
+      ))
+        AppMenuAction(
+          value: 'rapid-transfer',
+          label: '跨盘传输$count',
+          icon: Icons.bolt_rounded,
+        ),
+      if (single)
+        AppMenuAction(
+          value: 'favorite',
+          label: widget.services.favorites.contains(session, file)
+              ? '取消收藏'
+              : '收藏',
+          icon: CupertinoIcons.star,
+        ),
       AppMenuAction(
         value: 'select',
         label: selected.contains(_fileKey(file)) ? '取消选择此项' : '选择此项',

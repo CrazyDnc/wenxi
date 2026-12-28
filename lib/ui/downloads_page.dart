@@ -1634,11 +1634,6 @@ class _DownloadsPageState extends State<DownloadsPage>
                           label: '解压…',
                           icon: CupertinoIcons.archivebox,
                         ),
-                      const AppMenuAction(
-                        value: 'share',
-                        label: '分享文件',
-                        icon: CupertinoIcons.share,
-                      ),
                       if (isDesktopPlatform)
                         const AppMenuAction(
                           value: 'folder',
@@ -1649,6 +1644,11 @@ class _DownloadsPageState extends State<DownloadsPage>
                         value: 'goto-files',
                         label: '去文件页',
                         icon: CupertinoIcons.folder,
+                      ),
+                      const AppMenuAction(
+                        value: 'share',
+                        label: '分享文件',
+                        icon: CupertinoIcons.share,
                       ),
                     ],
                     onSelected: (action) => _taskAction(task.id, action),

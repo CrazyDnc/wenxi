@@ -987,23 +987,17 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                 ),
                 compact: true,
                 actions: [
-                  if (canExtract)
-                    const AppMenuAction(
-                      value: 'extract',
-                      label: '解压',
-                      icon: CupertinoIcons.archivebox,
-                    ),
-                  if (!entry.isDirectory)
-                    const AppMenuAction(
-                      value: 'share',
-                      label: '分享文件',
-                      icon: CupertinoIcons.share,
-                    ),
                   if (isDesktopPlatform)
                     const AppMenuAction(
                       value: 'reveal',
                       label: '打开位置',
                       icon: CupertinoIcons.folder_open,
+                    ),
+                  if (canExtract)
+                    const AppMenuAction(
+                      value: 'extract',
+                      label: '解压',
+                      icon: CupertinoIcons.archivebox,
                     ),
                   const AppMenuAction(
                     value: 'compress',
@@ -1031,6 +1025,12 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                     icon: CupertinoIcons.trash,
                     destructive: true,
                   ),
+                  if (!entry.isDirectory)
+                    const AppMenuAction(
+                      value: 'share',
+                      label: '分享文件',
+                      icon: CupertinoIcons.share,
+                    ),
                 ],
                 onSelected: (action) => _entryAction(entry, action),
               ),
