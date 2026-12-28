@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import '../core/json.dart';
 import '../domain/downloads.dart';
 import '../domain/uploads.dart';
 import '../upload/upload_task.dart';
@@ -69,10 +70,16 @@ class TransferProgress extends StatefulWidget {
         task.status == DownloadStatus.running &&
         (task.payloadReady ||
             const {'等待校验 / 保存', '校验文件', '保存文件'}.contains(task.phase));
+    // HLS downloads only know their final byte size at completion. Use the
+    // segment checkpoint instead so the bar and percentage still advance.
+    final segments = task.hls.integer('segments');
+    final bySegments = task.total <= 0 && segments > 0;
     return TransferProgress._(
       id: task.id,
-      total: task.total,
-      transferred: task.downloaded,
+      total: bySegments ? segments : task.total,
+      transferred: bySegments
+          ? task.hls.integer('index').clamp(0, segments)
+          : task.downloaded,
       speed: task.speed,
       enabled: enabled,
       compact: compact,

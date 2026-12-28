@@ -3585,6 +3585,7 @@ class DownloadManager extends ChangeNotifier {
       'hls': {
         'fingerprint': fingerprint,
         'version': 2,
+        'segments': media.segments.length,
         'index': index,
         'bytes': retained,
       },
@@ -3674,6 +3675,7 @@ class DownloadManager extends ChangeNotifier {
               'hls': {
                 'fingerprint': fingerprint,
                 'version': 2,
+                'segments': media.segments.length,
                 'index': index + 1,
                 'bytes': retained,
               },

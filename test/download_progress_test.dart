@@ -15,6 +15,7 @@ DownloadTask task({
   int speed = 100,
   bool ready = false,
   String phase = '',
+  Map<String, dynamic> hls = const {},
 }) => DownloadTask(
   id: 'progress',
   spec: const DownloadSpec(
@@ -28,6 +29,7 @@ DownloadTask task({
   speed: speed,
   payloadReady: ready,
   phase: phase,
+  hls: hls,
 );
 
 void main() {
@@ -254,6 +256,33 @@ void main() {
     expect(find.text('大小未知'), findsOneWidget);
     expect(painter(tester).unknown, isTrue);
     expect(painter(tester).fill.value, 0);
+    await dispose(tester);
+  });
+  testWidgets('HLS segment progress fills the bar while byte size is unknown', (
+    tester,
+  ) async {
+    await render(
+      tester,
+      task(
+        total: 0,
+        phase: '视频分片 3/12',
+        hls: {'version': 2, 'segments': 12, 'index': 3},
+      ),
+    );
+    expect(find.text('25%'), findsOneWidget);
+    expect(painter(tester).unknown, isFalse);
+    expect(painter(tester).fill.value, .25);
+    await render(
+      tester,
+      task(
+        total: 0,
+        phase: '视频分片 9/12',
+        hls: {'version': 2, 'segments': 12, 'index': 9},
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('75%'), findsOneWidget);
+    expect(painter(tester).fill.value, .75);
     await dispose(tester);
   });
   testWidgets(
