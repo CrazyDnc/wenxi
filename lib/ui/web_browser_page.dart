@@ -9,12 +9,20 @@ import '../app_services.dart';
 import '../data/web_browser_history.dart';
 import '../diagnostics/app_log.dart';
 import '../domain/auth.dart' show WebLoginTarget;
+import '../domain/links.dart';
+import '../domain/models.dart';
 import '../domain/stream_names.dart';
 import 'common.dart';
+import 'download_location_picker.dart';
 import 'parse_page.dart' show directDownloadDialog;
 import 'web_browser_history_page.dart';
 
-export '../domain/stream_names.dart' show isStreamUrl, streamSuggestedName;
+export '../domain/stream_names.dart'
+    show
+        isStreamUrl,
+        StreamNamingInput,
+        streamSuggestedName,
+        streamSuggestedNames;
 
 /// Shell-owned overlay navigator used on wide (rail) layouts so the desktop
 /// left navigation stays visible while the in-app browser is open. Null on
@@ -40,9 +48,21 @@ class SniffedStream {
     required this.label,
     this.referer,
     this.userAgent,
+    required this.pageUrl,
+    required this.pageTitle,
+    required this.pageSeq,
   });
   final String url, label;
   final String? referer, userAgent;
+
+  /// Main-frame page that was showing when this stream was sniffed. The title
+  /// and URL are confirmed when the stream list is opened, so later page
+  /// titles or navigations cannot rename an already recorded stream.
+  String pageUrl, pageTitle;
+
+  /// Page generation: incremented on navigation / SPA route changes so the
+  /// snapshot for the current page only touches its own streams.
+  final int pageSeq;
 }
 
 /// Opens [url] in the in-app browser, which sniffs video manifests and offers
@@ -98,6 +118,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
   );
   final _addressFocus = FocusNode();
   Uri? _pageUrl;
+  int _pageSeq = 0;
   double _progress = 0;
   bool _loading = false;
   bool _canBack = false, _canForward = false;
@@ -218,8 +239,24 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
         label: label,
         referer: referer ?? (_pageUrl ?? widget.initialUrl)?.toString() ?? '',
         userAgent: _userAgent,
+        pageUrl: (_pageUrl ?? widget.initialUrl)?.toString() ?? '',
+        pageTitle: _title,
+        pageSeq: _pageSeq,
       );
     });
+  }
+
+  /// Freezes the current page's title and URL onto the streams sniffed during
+  /// this page generation. Called when the stream list is opened and before
+  /// moving to another page; names read this record instead of the live title.
+  void _bindCurrentPageToStreams() {
+    final title = _title.trim();
+    final pageUrl = (_pageUrl ?? widget.initialUrl)?.toString() ?? '';
+    for (final stream in _streams.values) {
+      if (stream.pageSeq != _pageSeq) continue;
+      stream.pageTitle = title;
+      stream.pageUrl = pageUrl;
+    }
   }
 
   Future<void> _updateNavigation() async {
@@ -235,7 +272,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
     }
   }
 
-  Future<void> _download(SniffedStream stream) async {
+  Future<Map<String, String>> _streamHeaders(SniffedStream stream) async {
     final headers = <String, String>{
       if (stream.referer != null) 'Referer': stream.referer!,
       if (stream.userAgent != null) 'User-Agent': stream.userAgent!,
@@ -252,77 +289,224 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
     } catch (_) {
       // Cookies are best-effort; many HLS sites only need referer + UA.
     }
+    return headers;
+  }
+
+  Future<void> _download(SniffedStream stream, String fileName) async {
+    final headers = await _streamHeaders(stream);
     if (!mounted) return;
     await directDownloadDialog(
       context,
       widget.services,
       initial: stream.url,
-      fileName: streamSuggestedName(stream.url, pageTitle: _title),
+      fileName: fileName,
       headers: headers,
     );
   }
 
+  Future<void> _downloadSelected(List<(SniffedStream, String)> items) async {
+    if (!mounted || items.isEmpty) return;
+    final location = await chooseDownloadLocation(context, widget.services);
+    if (location == null || !mounted) return;
+    final added = await busy<int>(context, () async {
+      final specs = <DownloadSpec>[];
+      for (final (stream, fileName) in items) {
+        specs.add(
+          DownloadSpec(
+            url: LinkParser.normalize(stream.url),
+            fileName: fileName,
+            headers: await _streamHeaders(stream),
+          ),
+        );
+      }
+      final ids = await widget.services.downloads.enqueueAll(
+        specs,
+        location: location,
+      );
+      return ids.length;
+    }, label: '正在添加下载任务…');
+    if (mounted && added != null && added > 0) {
+      message(
+        context,
+        '已添加 $added 个下载任务',
+        onTap: widget.services.requestDownloadManager,
+      );
+    }
+  }
+
   Future<void> _showStreams() async {
     if (_streams.isEmpty) return;
+    _bindCurrentPageToStreams();
+    var selecting = false;
+    final selected = <String>{};
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       useSafeArea: true,
       isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * .7,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
-                child: Text(
-                  '检测到的视频流',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final streams = _streams.values.toList(growable: false);
+          final names = streamSuggestedNames([
+            for (final stream in streams)
+              StreamNamingInput(
+                stream.url,
+                pageTitle: stream.pageTitle,
+                pageUrl: stream.pageUrl,
               ),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final stream in _streams.values)
-                      ListTile(
-                        leading: const Icon(Icons.movie_outlined),
-                        title: Text(
-                          streamSuggestedName(stream.url, pageTitle: _title),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+          ]);
+          final nameByUrl = {
+            for (var i = 0; i < streams.length; i++) streams[i].url: names[i],
+          };
+          void toggleSelecting() => setSheetState(() {
+            selecting = !selecting;
+            selected.clear();
+          });
+          void toggleSelected(String url) => setSheetState(() {
+            if (!selected.add(url)) selected.remove(url);
+          });
+          void deleteSelected() {
+            if (selected.isEmpty) return;
+            final removed = selected.length;
+            setState(
+              () => _streams.removeWhere((url, _) => selected.contains(url)),
+            );
+            setSheetState(() {
+              selected.clear();
+              selecting = false;
+              if (_streams.isEmpty) Navigator.of(sheetContext).pop();
+            });
+            message(context, '已删除 $removed 个视频流');
+          }
+
+          void downloadSelected() {
+            if (selected.isEmpty) return;
+            final items = [
+              for (final stream in streams)
+                if (selected.contains(stream.url))
+                  (stream, nameByUrl[stream.url]!),
+            ];
+            Navigator.pop(sheetContext);
+            unawaited(_downloadSelected(items));
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * .7,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 12, 8),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '检测到的视频流',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                        subtitle: Text(
-                          stream.url,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: FilledButton(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            unawaited(_download(stream));
-                          },
-                          child: const Text('用文析下载'),
-                        ),
+                        if (streams.isNotEmpty)
+                          TextButton(
+                            key: const Key('web-browser-streams-select'),
+                            onPressed: toggleSelecting,
+                            child: Text(selecting ? '取消多选' : '多选'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (var i = 0; i < streams.length; i++)
+                          ListTile(
+                            key: ValueKey(
+                              'web-browser-stream-${streams[i].url}',
+                            ),
+                            leading: selecting
+                                ? Checkbox(
+                                    value: selected.contains(streams[i].url),
+                                    onChanged: (_) =>
+                                        toggleSelected(streams[i].url),
+                                  )
+                                : const Icon(Icons.movie_outlined),
+                            title: Text(
+                              names[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              streams[i].url,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: selecting
+                                ? () => toggleSelected(streams[i].url)
+                                : null,
+                            trailing: selecting
+                                ? null
+                                : FilledButton(
+                                    onPressed: () {
+                                      Navigator.pop(sheetContext);
+                                      unawaited(
+                                        _download(streams[i], names[i]),
+                                      );
+                                    },
+                                    child: const Text('用文析下载'),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (selecting)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      child: Row(
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('web-browser-streams-delete'),
+                            onPressed: selected.isEmpty ? null : deleteSelected,
+                            icon: const Icon(Icons.delete_outline),
+                            label: const Text('删除'),
+                          ),
+                          Expanded(
+                            child: Text(
+                              '已选 ${selected.length}/${streams.length}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          FilledButton.icon(
+                            key: const Key('web-browser-streams-download'),
+                            onPressed: selected.isEmpty
+                                ? null
+                                : downloadSelected,
+                            icon: const Icon(Icons.download_outlined),
+                            label: Text('下载所选 (${selected.length})'),
+                          ),
+                        ],
                       ),
-                  ],
-                ),
+                    )
+                  else
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(20, 8, 20, 12),
+                      child: Text(
+                        '加密或 blob 播放流可能无法下载；下载会带上当前页面的 Referer 与 Cookie。',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 8, 20, 12),
-                child: Text(
-                  '加密或 blob 播放流可能无法下载；下载会带上当前页面的 Referer 与 Cookie。',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -484,6 +668,8 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
               },
               onLoadStart: (web, uri) {
                 if (!mounted) return;
+                _bindCurrentPageToStreams();
+                _pageSeq++;
                 setState(() {
                   _loading = true;
                   _error = '';
@@ -492,6 +678,17 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                 if (uri != null && uri.toString() != 'about:blank') {
                   _address.text = uri.toString();
                 }
+              },
+              onUpdateVisitedHistory: (web, url, isReload) {
+                if (!mounted) return;
+                final next = url?.toString();
+                if (next == null || next == _pageUrl?.toString()) return;
+                _bindCurrentPageToStreams();
+                setState(() {
+                  _pageSeq++;
+                  _pageUrl = url;
+                  _address.text = next;
+                });
               },
               onLoadStop: (web, uri) async {
                 if (!mounted) return;

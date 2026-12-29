@@ -380,7 +380,12 @@ class _MainShellState extends State<MainShell>
   }
 
   void _selectTab(int index) {
-    if (index == selected) return;
+    if (index == selected) {
+      // Re-selecting the current tab must still close an in-app browser
+      // opened above it from the AppBar globe button.
+      _dismissShellBrowser();
+      return;
+    }
     _dismissShellBrowser();
     FocusManager.instance.primaryFocus?.unfocus();
     DiagnosticLog.event(
