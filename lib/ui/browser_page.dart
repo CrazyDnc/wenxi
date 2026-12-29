@@ -1726,12 +1726,6 @@ class _BrowserPageState extends State<BrowserPage> {
                     title: const Text('移动'),
                     onTap: () => Navigator.pop(context, 'move'),
                   ),
-                if (session.platform.supportsSharing)
-                  ListTile(
-                    leading: const Icon(CupertinoIcons.share),
-                    title: const Text('创建分享'),
-                    onTap: () => Navigator.pop(context, 'share'),
-                  ),
                 if (_provider.canDeleteFile(session, file))
                   ListTile(
                     leading: const Icon(
@@ -1743,6 +1737,12 @@ class _BrowserPageState extends State<BrowserPage> {
                       style: TextStyle(color: Colors.red),
                     ),
                     onTap: () => Navigator.pop(context, 'delete'),
+                  ),
+                if (session.platform.supportsSharing)
+                  ListTile(
+                    leading: const Icon(CupertinoIcons.share),
+                    title: const Text('创建分享'),
+                    onTap: () => Navigator.pop(context, 'share'),
                   ),
               ],
               if (file.isDirectory || _provider.canDownloadFile(session, file))
@@ -1858,18 +1858,18 @@ class _BrowserPageState extends State<BrowserPage> {
             label: '移动$count',
             icon: CupertinoIcons.folder,
           ),
-        if (session.platform.supportsSharing)
-          AppMenuAction(
-            value: 'share',
-            label: '创建分享$count',
-            icon: CupertinoIcons.share,
-          ),
         if (files.every((f) => _provider.canDeleteFile(session, f)))
           AppMenuAction(
             value: 'delete',
             label: '删除$count',
             icon: CupertinoIcons.trash,
             destructive: true,
+          ),
+        if (session.platform.supportsSharing)
+          AppMenuAction(
+            value: 'share',
+            label: '创建分享$count',
+            icon: CupertinoIcons.share,
           ),
       ],
       if (files.every(
