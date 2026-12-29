@@ -68,6 +68,7 @@ class BrowserPage extends StatefulWidget {
     this.highlightedFileId,
     this.searchPage = false,
     this.popAtInitialDirectory = false,
+    this.onBackToCloudList,
     this.onDestinationPicked,
     this.allowDestinationAccountSwitch = false,
     this.poolPreview,
@@ -86,6 +87,10 @@ class BrowserPage extends StatefulWidget {
   final String? highlightedFileId;
   final bool searchPage;
   final bool popAtInitialDirectory;
+
+  /// Set when the page was opened from the cloud tab's drive list, so the
+  /// browser can offer a direct route back to that list.
+  final VoidCallback? onBackToCloudList;
   final void Function(BrowseSession, List<(String, String)>)?
   onDestinationPicked;
   @override
@@ -1654,25 +1659,18 @@ class _BrowserPageState extends State<BrowserPage> {
               ListTile(
                 leading: FileGlyph(file.name, directory: file.isDirectory),
                 title: Text(file.displayName, maxLines: 2),
-                subtitle: _fileMetadata(file),
-              ),
-              if (file.isDirectory)
-                ListTile(
-                  leading: const Icon(CupertinoIcons.folder_open),
-                  title: const Text('打开文件夹'),
-                  onTap: () => Navigator.pop(context, 'open'),
+                subtitle: _fileMetadata(
+                  file,
+                  onLocate: _hit(file) == null
+                      ? null
+                      : () => Navigator.pop(context, 'locate'),
                 ),
+              ),
               if (!file.isDirectory)
                 ListTile(
                   leading: const Icon(CupertinoIcons.eye),
                   title: const Text('预览 / 文件详情'),
                   onTap: () => Navigator.pop(context, 'preview'),
-                ),
-              if (_hit(file) != null)
-                ListTile(
-                  leading: const Icon(CupertinoIcons.folder),
-                  title: const Text('打开所在文件夹'),
-                  onTap: () => Navigator.pop(context, 'locate'),
                 ),
               if (_provider.canDownloadFile(session, file))
                 ListTile(
@@ -1767,19 +1765,6 @@ class _BrowserPageState extends State<BrowserPage> {
                 ),
                 onTap: () => Navigator.pop(context, 'favorite'),
               ),
-              ListTile(
-                leading: const Icon(CupertinoIcons.checkmark_circle),
-                title: Text(
-                  selected.contains(_fileKey(file)) ? '取消选择此项' : '选择此项',
-                ),
-                onTap: () => Navigator.pop(context, 'select'),
-              ),
-              if (_selecting)
-                ListTile(
-                  leading: const Icon(CupertinoIcons.xmark_circle),
-                  title: const Text('退出多选'),
-                  onTap: () => Navigator.pop(context, 'clear-selection'),
-                ),
             ],
           ),
         ),
@@ -1787,19 +1772,9 @@ class _BrowserPageState extends State<BrowserPage> {
     );
     if (action == null || !mounted) return;
     switch (action) {
-      case 'open':
-        if (AliyunShareLink.isFastTransfer(session)) {
-          await _operate('save', items);
-        } else {
-          _enter(file);
-        }
       case 'copy-name':
         await widget.services.copyText(file.name);
         if (mounted) message(context, '文件名已复制');
-      case 'select':
-        _toggle(file);
-      case 'clear-selection':
-        _finishSelection();
       default:
         await _operate(action, [file]);
     }
@@ -1827,23 +1802,11 @@ class _BrowserPageState extends State<BrowserPage> {
         session.platform.requiresAccount &&
         session.platform.supportsSharing;
     return [
-      if (single && file.isDirectory)
-        const AppMenuAction(
-          value: 'open',
-          label: '打开文件夹',
-          icon: CupertinoIcons.folder_open,
-        ),
       if (single && !file.isDirectory)
         const AppMenuAction(
           value: 'preview',
           label: '预览 / 文件详情',
           icon: CupertinoIcons.eye,
-        ),
-      if (single && _hit(file) != null)
-        const AppMenuAction(
-          value: 'locate',
-          label: '打开所在文件夹',
-          icon: CupertinoIcons.folder,
         ),
       if (files.every((f) => _provider.canDownloadFile(session, f)))
         AppMenuAction(
@@ -1925,35 +1888,14 @@ class _BrowserPageState extends State<BrowserPage> {
               : '收藏',
           icon: CupertinoIcons.star,
         ),
-      AppMenuAction(
-        value: 'select',
-        label: selected.contains(_fileKey(file)) ? '取消选择此项' : '选择此项',
-        icon: CupertinoIcons.checkmark_circle,
-      ),
-      if (_selecting)
-        const AppMenuAction(
-          value: 'clear-selection',
-          label: '退出多选',
-          icon: CupertinoIcons.xmark_circle,
-        ),
     ];
   }
 
   Future<void> _fileContextAction(CloudFile file, String action) async {
     switch (action) {
-      case 'open':
-        if (AliyunShareLink.isFastTransfer(session)) {
-          await _operate('save', items);
-        } else {
-          _enter(file);
-        }
       case 'copy-name':
         await widget.services.copyText(file.name);
         if (mounted) message(context, '文件名已复制');
-      case 'select':
-        _toggle(file);
-      case 'clear-selection':
-        _finishSelection();
       default:
         await _operate(action, _contextFiles(file));
     }
@@ -2984,7 +2926,10 @@ class _BrowserPageState extends State<BrowserPage> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14),
             ),
-      subtitle: _fileMetadata(file),
+      subtitle: _fileMetadata(
+        file,
+        onLocate: _hit(file) == null ? null : () => _locate(file),
+      ),
       trailing: widget.picking
           ? const Icon(CupertinoIcons.chevron_right, size: 14)
           : IconButton(
@@ -3145,16 +3090,7 @@ class _BrowserPageState extends State<BrowserPage> {
                   ],
                   if (_hit(file) case final hit?) ...[
                     const SizedBox(height: 4),
-                    Text(
-                      hit.path,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.3,
-                        color: secondary(context),
-                      ),
-                    ),
+                    _searchPath(hit, onTap: () => _locate(file)),
                   ],
                 ],
               ),
@@ -3165,7 +3101,46 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
-  Widget _fileMetadata(CloudFile file) {
+  Widget _searchPath(CloudSearchHit hit, {VoidCallback? onTap}) {
+    final color = onTap == null ? secondary(context) : themeAccent(context);
+    final row = Row(
+      children: [
+        Icon(CupertinoIcons.folder, size: 12, color: color),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Text(
+            hit.path,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11, height: 1.3, color: color),
+          ),
+        ),
+        if (onTap != null) ...[
+          const SizedBox(width: 2),
+          Icon(CupertinoIcons.chevron_right, size: 11, color: color),
+        ],
+      ],
+    );
+    if (onTap == null) return Tooltip(message: hit.path, child: row);
+    return Semantics(
+      button: true,
+      label: '打开所在文件夹：${hit.path}',
+      child: Tooltip(
+        message: '打开所在文件夹\n${hit.path}',
+        child: InkWell(
+          key: ValueKey('browser-search-path-${hit.key}'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 3),
+            child: row,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fileMetadata(CloudFile file, {VoidCallback? onLocate}) {
     final time = formatCloudFileTime(file.modifiedAt);
     final style = TextStyle(fontSize: 11, color: secondary(context));
     return Column(
@@ -3185,27 +3160,7 @@ class _BrowserPageState extends State<BrowserPage> {
         if (_hit(file) case final hit?)
           Padding(
             padding: const EdgeInsets.only(top: 3),
-            child: Tooltip(
-              message: hit.path,
-              child: Row(
-                children: [
-                  Icon(
-                    CupertinoIcons.folder,
-                    size: 12,
-                    color: secondary(context),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      hit.path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: style,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            child: _searchPath(hit, onTap: onLocate),
           ),
       ],
     );
@@ -4085,6 +4040,28 @@ class _BrowserPageState extends State<BrowserPage> {
                           label: Text(
                             '${session.meta('driveName').ifEmpty('存储空间')} ▾',
                           ),
+                        ),
+                      ),
+                    ),
+                  if (!widget.picking && widget.onBackToCloudList != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          key: const Key('browser-back-to-cloud-list'),
+                          onPressed: widget.onBackToCloudList,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(
+                            CupertinoIcons.chevron_left,
+                            size: 16,
+                          ),
+                          label: const Text('返回网盘列表'),
                         ),
                       ),
                     ),

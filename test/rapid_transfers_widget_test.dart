@@ -534,6 +534,8 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byTooltip('$fileName操作'));
           await tester.pumpAndSettle();
+          await tester.ensureVisible(find.text('跨盘传输'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('跨盘传输'));
           await tester.pumpAndSettle();
           expect(find.text('跨盘传输 · 选择目标账号'), findsOneWidget);

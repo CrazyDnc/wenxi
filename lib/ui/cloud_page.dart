@@ -149,7 +149,14 @@ class _CloudPageState extends State<CloudPage> {
     );
     if (session != null && context.mounted) {
       _navigatorKey.currentState!.push(
-        MaterialPageRoute<void>(builder: (_) => BrowserPage(services, session)),
+        MaterialPageRoute<void>(
+          builder: (_) => BrowserPage(
+            services,
+            session,
+            onBackToCloudList: () =>
+                _navigatorKey.currentState!.popUntil((route) => route.isFirst),
+          ),
+        ),
       );
     }
   }

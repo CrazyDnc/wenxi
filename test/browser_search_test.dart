@@ -351,6 +351,46 @@ void main() {
   });
 
   browserTest(
+    'Search result menus drop old shortcuts and keep the requested order',
+    (tester) async {
+      await fixture.render(tester);
+      await recursive(tester);
+      await search(tester, '报告');
+      await tester.tap(find.byTooltip('年度报告.txt操作'));
+      await tester.pumpAndSettle();
+      final labels = [
+        for (final tile in tester.widgetList<ListTile>(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(ListTile),
+          ),
+        ))
+          if (tile.title case final Text title when title.data != '年度报告.txt')
+            title.data!,
+      ];
+      expect(labels, [
+        '预览 / 文件详情',
+        '下载',
+        '复制下载链接',
+        '复制文件名',
+        '重命名',
+        '移动',
+        '创建分享',
+        '删除',
+        '跨盘传输',
+        '收藏',
+      ]);
+      expect(find.text('打开文件夹'), findsNothing);
+      expect(find.text('打开所在文件夹'), findsNothing);
+      expect(find.text('选择此项'), findsNothing);
+      expect(find.text('退出多选'), findsNothing);
+      Navigator.of(tester.element(find.text('预览 / 文件详情'))).pop();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  browserTest(
     'A nested result keeps its download account, metadata and favorite location',
     (tester) async {
       await fixture.render(tester);
@@ -375,7 +415,9 @@ void main() {
       expect(download.$2.parentId, 'archive');
       expect(download.$2.token, 'archive-token');
       expect(download.$3!.label, '测试账号');
-      await menu(tester, '年度报告.txt', '打开所在文件夹');
+      await tester.ensureVisible(find.text('全部文件 / 工作资料 / 往年'));
+      await tester.tap(find.text('全部文件 / 工作资料 / 往年'));
+      await tester.pumpAndSettle();
       expect(connector.reads.last.$2, 'archive');
       expect(find.text('工作资料'), findsOneWidget);
       expect(find.text('往年'), findsOneWidget);
@@ -418,7 +460,9 @@ void main() {
       await recursive(tester);
       await search(tester, '报告');
       connector.tree['archive'] = [];
-      await menu(tester, '年度报告.txt', '打开所在文件夹');
+      await tester.ensureVisible(find.text('全部文件 / 工作资料 / 往年'));
+      await tester.tap(find.text('全部文件 / 工作资料 / 往年'));
+      await tester.pumpAndSettle();
       expect(find.text('文件夹为空'), findsOneWidget);
       expect(find.byKey(const Key('browser-search-entry')), findsOneWidget);
       expect(find.byKey(const Key('browser-search-input')), findsNothing);

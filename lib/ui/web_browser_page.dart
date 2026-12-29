@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../app_services.dart';
+import '../data/web_browser_history.dart';
+import '../diagnostics/app_log.dart';
 import '../domain/auth.dart' show WebLoginTarget;
 import '../domain/stream_names.dart';
 import 'common.dart';
 import 'parse_page.dart' show directDownloadDialog;
+import 'web_browser_history_page.dart';
 
 export '../domain/stream_names.dart' show isStreamUrl, streamSuggestedName;
 
@@ -100,6 +103,7 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
   bool _canBack = false, _canForward = false;
   String _error = '';
   late final String _userAgent = WebLoginTarget.mobileUserAgent;
+  late final _history = WebBrowserHistory(widget.services.store);
 
   @override
   void initState() {
@@ -331,6 +335,23 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
     await _web?.reload();
   }
 
+  Future<void> _rememberVisit(Uri? uri, String title) async {
+    if (uri == null) return;
+    try {
+      await _history.record(uri, title: title);
+    } catch (error, stack) {
+      DiagnosticLog.error('web_browser.history_save_failed', error, stack);
+    }
+  }
+
+  Future<void> _openHistory() async {
+    final url = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => WebBrowserHistoryPage(_history)),
+    );
+    if (url == null || !mounted) return;
+    await _navigate(url);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -401,6 +422,12 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                IconButton(
+                  key: const Key('web-browser-history'),
+                  tooltip: '浏览历史',
+                  onPressed: _openHistory,
+                  icon: const Icon(Icons.history),
+                ),
                 IconButton(
                   tooltip: '打开',
                   onPressed: () => unawaited(_navigate(_address.text)),
@@ -476,6 +503,12 @@ class _WebBrowserPageState extends State<WebBrowserPage> {
                 final title = await web.getTitle();
                 if (mounted && title != null && title.isNotEmpty) {
                   setState(() => _title = title);
+                }
+                if (mounted) {
+                  await _rememberVisit(
+                    uri,
+                    title != null && title.isNotEmpty ? title : _title,
+                  );
                 }
                 await _updateNavigation();
               },

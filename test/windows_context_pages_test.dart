@@ -128,9 +128,17 @@ void main() {
       await rightClick(tester, tester.getCenter(photos));
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('刷新'), findsNothing);
-      await choose(tester, '选择此项');
-      await rightClick(tester, tester.getCenter(work));
-      await choose(tester, '选择此项');
+      expect(find.text('选择此项'), findsNothing);
+      expect(find.text('打开文件夹'), findsNothing);
+      await dismiss(tester);
+      await tester.tap(
+        find.descendant(of: photos, matching: find.byType(Checkbox)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: work, matching: find.byType(Checkbox)),
+      );
+      await tester.pumpAndSettle();
       await rightClick(tester, tester.getCenter(photos));
       expect(find.text('下载（2 项）'), findsOneWidget);
       expect(find.text('重命名'), findsNothing);
@@ -145,12 +153,13 @@ void main() {
       );
       expect(find.text('重命名'), findsOneWidget);
       expect(find.text('删除（2 项）'), findsNothing);
+      expect(find.text('退出多选'), findsNothing);
       await choose(tester, '复制文件名');
       expect(copiedText, '使用说明.txt');
-      await rightClick(tester, tester.getCenter(photos));
-      await choose(tester, '退出多选');
-      await rightClick(tester, tester.getCenter(photos));
-      await choose(tester, '打开文件夹');
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('browser-file-photos')));
+      await tester.pumpAndSettle();
       expect(fixture.connector.reads.last.$2, 'photos');
       expect(find.text('旧目录视频.mp4'), findsOneWidget);
     },

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:asterlink/data/http.dart';
@@ -280,9 +281,13 @@ void main() {
         expect(find.text('搜索完成 · 共 1 项'), findsOneWidget);
         expect(find.text('后页目标.zip'), findsOneWidget);
         expect(rootPages(fixture), containsAll(['2', '3']));
-        await tester.tap(find.byTooltip('后页目标.zip操作'));
-        await settle(tester);
-        await tester.tap(find.text('打开所在文件夹'));
+        await tester.tap(
+          find.byKey(
+            ValueKey(
+              'browser-search-path-${jsonEncode([session.rootId, 'iExample123'])}',
+            ),
+          ),
+        );
         await settle(tester);
         expect(
           find.byKey(const ValueKey('browser-file-iExample123')),

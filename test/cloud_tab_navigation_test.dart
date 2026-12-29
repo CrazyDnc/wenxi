@@ -89,6 +89,57 @@ void main() {
   );
 
   testWidgets(
+    '返回网盘列表 from a nested folder leaves the browser and shows the cloud list',
+    (tester) async {
+      final fixture = await BrowserUiFixture.create();
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      try {
+        tester.view.physicalSize = const Size(393, 864);
+        tester.view.devicePixelRatio = 1;
+        await tester.pumpWidget(AsterLinkApp(fixture.services, initialTab: 2));
+        await _settle(tester);
+        await tester.tap(find.text('天翼网盘'));
+        await _settle(tester);
+        await _waitFor(
+          tester,
+          () => find.text('假期相册').evaluate().isNotEmpty,
+        );
+        await tester.tap(find.text('假期相册'));
+        await _settle(tester);
+        await _waitFor(
+          tester,
+          () => find.text('旧目录视频.mp4').evaluate().isNotEmpty,
+        );
+        expect(
+          find.byKey(const Key('browser-back-to-cloud-list')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('browser-back-to-cloud-list')));
+        await _settle(tester);
+        await _waitFor(
+          tester,
+          () => find.byType(BrowserPage).evaluate().isEmpty,
+        );
+        expect(find.text('网盘列表'), findsOneWidget);
+        expect(find.byKey(const ValueKey('navigation-2')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        var closed = false;
+        final close = fixture.close().whenComplete(() => closed = true);
+        for (var i = 0; i < 300 && !closed; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        await close;
+      }
+    },
+  );
+
+  testWidgets(
     'Switching tabs keeps the embedded browser and the navigation',
     (tester) async {
       final fixture = await BrowserUiFixture.create();
