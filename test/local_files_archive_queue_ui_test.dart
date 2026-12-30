@@ -247,51 +247,63 @@ void main() {
     }
   });
 
-  testWidgets('row menu adds 复制到… and uses compact width constraints', (
-    tester,
-  ) async {
-    final fixture = await BrowserUiFixture.create();
-    try {
-      final saved = await tester.runAsync(() => _savedDirectory(fixture));
-      final directory = saved!;
-      await tester.runAsync(() async {
-        await File(p.join(directory.path, 'a.txt')).writeAsString('a');
-        await File(p.join(directory.path, 'pack.zip')).writeAsBytes(
-          testZipBytes([('x.txt', utf8.encode('x'))]),
-          flush: true,
+  testWidgets(
+    'row actions expose copy, compress and extract while the overflow stays compact',
+    (tester) async {
+      final fixture = await BrowserUiFixture.create();
+      try {
+        final saved = await tester.runAsync(() => _savedDirectory(fixture));
+        final directory = saved!;
+        await tester.runAsync(() async {
+          await File(p.join(directory.path, 'a.txt')).writeAsString('a');
+          await File(p.join(directory.path, 'pack.zip')).writeAsBytes(
+            testZipBytes([('x.txt', utf8.encode('x'))]),
+            flush: true,
+          );
+        });
+        await _pumpPage(tester, fixture);
+
+        expect(
+          find.byKey(const ValueKey('local-file-action-a.txt-copy')),
+          findsOneWidget,
         );
-      });
-      await _pumpPage(tester, fixture);
+        expect(
+          find.byKey(const ValueKey('local-file-action-a.txt-extract')),
+          findsNothing,
+        );
+        final menu = tester.widget<AppPopupMenuButton<String>>(
+          find.byKey(const ValueKey('local-file-menu-a.txt')),
+        );
+        expect(menu.compact, isTrue);
+        expect(menu.menuConstraints!.maxWidth, 224);
+        expect(menu.actions.map((action) => action.value), ['share']);
 
-      await tester.tap(find.byKey(const ValueKey('local-file-menu-a.txt')));
-      await tester.pumpAndSettle();
-      expect(find.text('复制到…'), findsOneWidget);
-      expect(find.text('解压'), findsNothing);
-      final menu = tester.widget<AppPopupMenuButton<String>>(
-        find.byKey(const ValueKey('local-file-menu-a.txt')),
-      );
-      expect(menu.compact, isTrue);
-      expect(menu.menuConstraints!.maxWidth, 224);
+        await tester.tap(
+          find.byKey(const ValueKey('local-file-action-a.txt-copy')),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        await _waitFor(tester, () => find.text('复制到').evaluate().isNotEmpty);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('复制到…'));
-      await tester.pump();
-      await _waitFor(tester, () => find.text('复制到').evaluate().isNotEmpty);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('local-file-menu-pack.zip')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('解压'), findsOneWidget);
-      expect(find.text('复制到…'), findsOneWidget);
-      await tester.tapAt(const Offset(4, 4));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await fixture.close();
-    }
-  });
+        expect(
+          find.byKey(const ValueKey('local-file-action-pack.zip-extract')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('local-file-action-pack.zip-compress')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('local-file-action-pack.zip-copy')),
+          findsOneWidget,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await fixture.close();
+      }
+    },
+  );
 
   testWidgets(
     'queue strip appears while busy and the task sheet clears history',

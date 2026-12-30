@@ -32,6 +32,8 @@ import 'account_info_page.dart';
 import 'cloud_accounts_page.dart';
 import 'common.dart';
 import 'batch_share_dialog.dart';
+import 'batch_rename_dialog.dart';
+import 'file_action_strip.dart';
 import 'share_options_dialog.dart';
 import 'baidu_download_prompt.dart';
 import 'baidu_share_route_picker.dart';
@@ -153,7 +155,8 @@ class _BrowserPageState extends State<BrowserPage> {
   final _directoryCheckpoints = <String, _DirectoryCheckpoint>{};
   // Directories the user backed out of (trail segments + deepest checkpoint),
   // newest last, so a forward swipe can re-enter them. Cleared on new navigation.
-  final _forwardDirectories = <(List<(String, String)>, _DirectoryCheckpoint?)>[];
+  final _forwardDirectories =
+      <(List<(String, String)>, _DirectoryCheckpoint?)>[];
   NavigatorState? _navigator;
   final _progress = OperationProgress();
   late final CloudDirectorySearch _deepSearch;
@@ -1356,6 +1359,78 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
+  String? _validateCloudFileName(String name) {
+    if (name.trim().isEmpty) return '名称不能为空';
+    if (name.trim() != name) return '名称首尾不能有空格';
+    if (name == '.' || name == '..') return '名称不能是 . 或 ..';
+    if (RegExp(r'[/\\\x00-\x1f]').hasMatch(name)) return '名称不能包含路径分隔符';
+    if (name.length > 180) return '名称过长';
+    return null;
+  }
+
+  Future<void> _batchRename(List<CloudFile> files) async {
+    final connector = widget.services.cloud.connector(session.platform);
+    final source = session, revision = accountRevision;
+    final names = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => BatchRenameDialog(
+        entries: [
+          for (final file in files)
+            BatchRenameEntry(name: file.name, isDirectory: file.isDirectory),
+        ],
+        existingNames: _sourceItems.map((file) => file.name).toSet(),
+        validateName: _validateCloudFileName,
+      ),
+    );
+    if (!mounted || names == null) return;
+    var renamed = 0, skipped = 0;
+    String? firstError;
+    final failed = <CloudFile>[];
+    final completed = await busy<bool>(context, () async {
+      require(
+        session == source && accountRevision == revision,
+        '来源账号或目录已变化，请重新选择',
+      );
+      _checkAccount();
+      final credential = widget.services.cloud.credential(session.platform);
+      for (var i = 0; i < files.length && i < names.length; i++) {
+        final newName = names[i].trim();
+        if (newName == files[i].name) {
+          skipped++;
+          continue;
+        }
+        try {
+          await connector.rename(session, files[i], newName, credential);
+          renamed++;
+        } catch (error) {
+          if (RequestScope.current?.isCancelled == true) rethrow;
+          failed.add(files[i]);
+          firstError ??= errorText(error);
+        }
+      }
+      return true;
+    }, label: '正在批量重命名…');
+    if (!mounted) return;
+    if (completed != true) {
+      if (renamed > 0) await _refresh();
+      return;
+    }
+    await _refresh();
+    if (!mounted) return;
+    if (failed.isNotEmpty) {
+      setState(() {
+        selected.addAll(failed.map(_fileKey));
+        _selectionMode = true;
+      });
+    }
+    final parts = <String>['已重命名 $renamed 项'];
+    if (skipped > 0) parts.add('跳过 $skipped 项');
+    if (failed.isNotEmpty) {
+      parts.add('${failed.length} 项失败：${firstError ?? '未知错误'}');
+    }
+    message(context, parts.join('，'));
+  }
+
   Future<void> _operate(String action, List<CloudFile> files) async {
     if (files.isEmpty) return;
     if (!allowCloudAction(context, widget.services.control, session.platform)) {
@@ -1379,6 +1454,10 @@ class _BrowserPageState extends State<BrowserPage> {
     };
     if (!allowed) {
       message(context, '当前项目只读，请选择可管理的文件');
+      return;
+    }
+    if (action == 'rename' && files.length > 1) {
+      await _batchRename(files);
       return;
     }
     if (action == 'favorite') {
@@ -1628,7 +1707,6 @@ class _BrowserPageState extends State<BrowserPage> {
       if (action == 'save' &&
           AliyunShareLink.isFastTransfer(session) &&
           destination != null) {
-        message(context, '快传转存完成，可在目标目录中浏览和下载');
         await Navigator.push<void>(
           context,
           MaterialPageRoute(
@@ -1642,12 +1720,11 @@ class _BrowserPageState extends State<BrowserPage> {
         );
         return;
       }
-      message(context, action == 'save' ? '转存完成' : '操作完成');
       await _refresh();
     }
   }
 
-  Future<void> _menu(CloudFile file) async {
+  Future<void> _menu(CloudFile file, {bool showPrimaryActions = true}) async {
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1672,7 +1749,8 @@ class _BrowserPageState extends State<BrowserPage> {
                   title: const Text('预览 / 文件详情'),
                   onTap: () => Navigator.pop(context, 'preview'),
                 ),
-              if (_provider.canDownloadFile(session, file))
+              if (showPrimaryActions &&
+                  _provider.canDownloadFile(session, file))
                 ListTile(
                   leading: const Icon(CupertinoIcons.arrow_down_circle),
                   title: const Text('下载'),
@@ -1714,19 +1792,21 @@ class _BrowserPageState extends State<BrowserPage> {
                   onTap: () => Navigator.pop(context, 'save'),
                 )
               else if (session.canManageFiles) ...[
-                if (_provider.canRenameFile(session, file))
+                if (showPrimaryActions &&
+                    _provider.canRenameFile(session, file))
                   ListTile(
                     leading: const Icon(CupertinoIcons.pencil),
                     title: const Text('重命名'),
                     onTap: () => Navigator.pop(context, 'rename'),
                   ),
-                if (_provider.canMoveFile(session, file))
+                if (showPrimaryActions && _provider.canMoveFile(session, file))
                   ListTile(
                     leading: const Icon(CupertinoIcons.folder),
                     title: const Text('移动'),
                     onTap: () => Navigator.pop(context, 'move'),
                   ),
-                if (_provider.canDeleteFile(session, file))
+                if (showPrimaryActions &&
+                    _provider.canDeleteFile(session, file))
                   ListTile(
                     leading: const Icon(
                       CupertinoIcons.trash,
@@ -2826,6 +2906,9 @@ class _BrowserPageState extends State<BrowserPage> {
           files.any((file) => formatCloudFileTime(file.modifiedAt).isNotEmpty)
           ? scaler.scale(11) * 1.3 * 2 + 4
           : 0.0;
+      final showGridActions =
+          !widget.picking &&
+          (constraints.maxWidth >= 750 || usesDesktopFileActionLayout());
       return GridView.builder(
         key: key,
         controller: _fileScroll,
@@ -2841,6 +2924,7 @@ class _BrowserPageState extends State<BrowserPage> {
               scaler.scale(11) * 1.3 +
               timeHeight +
               (_searchResults ? scaler.scale(11) * 1.3 * 2 + 4 : 0) +
+              (showGridActions ? 32 : 0) +
               30,
         ),
         itemCount: files.length + (footer ? 1 : 0),
@@ -2894,74 +2978,108 @@ class _BrowserPageState extends State<BrowserPage> {
     ),
   );
 
+  List<AppMenuAction<String>> _inlineFileActions(CloudFile file) => [
+    for (final action in _fileContextActions(file))
+      if (const {'download', 'rename', 'move', 'delete'}.contains(action.value))
+        action,
+  ];
+
   Widget _listRow(CloudFile file, bool wide) {
     final checked = selected.contains(_fileKey(file));
     final searching = widget.searchPage || _searchResults;
-    final tile = ListTile(
-      key: ValueKey('browser-file-${_fileKey(file)}'),
-      dense: true,
-      minVerticalPadding: searching ? 14 : 11,
-      contentPadding: searching
-          ? const EdgeInsets.symmetric(horizontal: 12)
-          : null,
-      selected: checked || file.id == highlight,
-      selectedTileColor: themeAccent(context).withValues(alpha: .07),
-      leading: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if ((_selecting || wide) && !widget.picking)
-            Checkbox(value: checked, onChanged: (_) => _toggle(file)),
-          CloudThumbnail(
-            file,
-            session.platform,
-            credential: _thumbnailCredential,
-          ),
-        ],
-      ),
-      title: widget.searchPage
-          ? CloudSearchFileName(file.displayName, search.text)
-          : Text(
-              file.displayName,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 14),
-            ),
-      subtitle: _fileMetadata(
-        file,
-        onLocate: _hit(file) == null ? null : () => _locate(file),
-      ),
-      trailing: widget.picking
-          ? const Icon(CupertinoIcons.chevron_right, size: 14)
-          : IconButton(
-              tooltip: '${file.displayName}操作',
-              icon: const Icon(CupertinoIcons.ellipsis, size: 20),
-              onPressed: () => _menu(file),
-            ),
-      onLongPress: widget.picking ? null : () => _toggle(file),
-      onTap: () => _open(file),
-    );
-    return AppContextMenu<String>(
-      key: ValueKey('file-context-${_fileKey(file)}'),
-      enabled: !widget.picking,
-      identity: _fileContextIdentity(file),
-      actions: () => _fileContextActions(file),
-      onSelected: (action) => _fileContextAction(file, action),
-      child: searching
-          ? Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
-              child: Material(
-                color: backgroundSurface(context),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(
-                    color: border(context).withValues(alpha: .8),
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: tile,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final inline =
+            !widget.picking &&
+            (usesDesktopFileActionLayout() ||
+                fileRowActionsFit(
+                  width: constraints.maxWidth,
+                  actionCount: 4,
+                  textScale: scale,
+                ));
+        final actions = inline
+            ? _inlineFileActions(file)
+            : const <AppMenuAction<String>>[];
+        final tile = ListTile(
+          key: ValueKey('browser-file-${_fileKey(file)}'),
+          dense: true,
+          minVerticalPadding: searching ? 14 : 11,
+          contentPadding: searching
+              ? const EdgeInsets.symmetric(horizontal: 12)
+              : null,
+          selected: checked || file.id == highlight,
+          selectedTileColor: themeAccent(context).withValues(alpha: .07),
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if ((_selecting || wide) && !widget.picking)
+                Checkbox(value: checked, onChanged: (_) => _toggle(file)),
+              CloudThumbnail(
+                file,
+                session.platform,
+                credential: _thumbnailCredential,
               ),
-            )
-          : tile,
+            ],
+          ),
+          title: widget.searchPage
+              ? CloudSearchFileName(file.displayName, search.text)
+              : Text(
+                  file.displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+          subtitle: _fileMetadata(
+            file,
+            onLocate: _hit(file) == null ? null : () => _locate(file),
+          ),
+          trailing: widget.picking
+              ? const Icon(CupertinoIcons.chevron_right, size: 14)
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (inline)
+                      FileActionStrip(
+                        actions: actions,
+                        onSelected: (action) =>
+                            _fileContextAction(file, action),
+                        keyPrefix: 'browser-action-${_fileKey(file)}',
+                      ),
+                    IconButton(
+                      tooltip: '${file.displayName}操作',
+                      icon: const Icon(CupertinoIcons.ellipsis, size: 20),
+                      onPressed: () => _menu(file, showPrimaryActions: !inline),
+                    ),
+                  ],
+                ),
+          onLongPress: widget.picking ? null : () => _toggle(file),
+          onTap: () => _open(file),
+        );
+        return AppContextMenu<String>(
+          key: ValueKey('file-context-${_fileKey(file)}'),
+          enabled: !widget.picking,
+          identity: _fileContextIdentity(file),
+          actions: () => _fileContextActions(file),
+          onSelected: (action) => _fileContextAction(file, action),
+          child: searching
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
+                  child: Material(
+                    color: backgroundSurface(context),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(
+                        color: border(context).withValues(alpha: .8),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: tile,
+                  ),
+                )
+              : tile,
+        );
+      },
     );
   }
 
@@ -2974,6 +3092,10 @@ class _BrowserPageState extends State<BrowserPage> {
   ) {
     final checked = selected.contains(_fileKey(file));
     final time = formatCloudFileTime(file.modifiedAt);
+    final inline = !widget.picking && (wide || usesDesktopFileActionLayout());
+    final actions = inline
+        ? _inlineFileActions(file)
+        : const <AppMenuAction<String>>[];
     return Semantics(
       key: ValueKey('browser-file-${_fileKey(file)}'),
       selected: checked,
@@ -3049,7 +3171,8 @@ class _BrowserPageState extends State<BrowserPage> {
                               size: 18,
                             ),
                           ),
-                          onPressed: () => _menu(file),
+                          onPressed: () =>
+                              _menu(file, showPrimaryActions: !inline),
                         ),
                       ),
                     ],
@@ -3091,6 +3214,16 @@ class _BrowserPageState extends State<BrowserPage> {
                   if (_hit(file) case final hit?) ...[
                     const SizedBox(height: 4),
                     _searchPath(hit, onTap: () => _locate(file)),
+                  ],
+                  if (inline && actions.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    FileActionStrip(
+                      actions: actions,
+                      onSelected: (action) => _fileContextAction(file, action),
+                      keyPrefix: 'browser-grid-action-${_fileKey(file)}',
+                      buttonSize: 28,
+                      iconSize: 16,
+                    ),
                   ],
                 ],
               ),
@@ -3641,18 +3774,6 @@ class _BrowserPageState extends State<BrowserPage> {
                         ),
                       ],
                     ),
-                    if (selection.every(
-                      (f) =>
-                          f.isDirectory ||
-                          _provider.canDownloadFile(session, f),
-                    ))
-                      TextButton.icon(
-                        onPressed: selection.isEmpty
-                            ? null
-                            : () => _operate('rapid-transfer', selection),
-                        icon: const Icon(Icons.bolt_rounded, size: 18),
-                        label: const Text('跨盘传输'),
-                      ),
                     FilledButton.icon(
                       onPressed:
                           selection.isEmpty ||
@@ -3665,6 +3786,18 @@ class _BrowserPageState extends State<BrowserPage> {
                       icon: const Icon(CupertinoIcons.arrow_down, size: 17),
                       label: const Text('下载'),
                     ),
+                    if (selection.every(
+                      (f) =>
+                          f.isDirectory ||
+                          _provider.canDownloadFile(session, f),
+                    ))
+                      TextButton.icon(
+                        onPressed: selection.isEmpty
+                            ? null
+                            : () => _operate('rapid-transfer', selection),
+                        icon: const Icon(Icons.bolt_rounded, size: 18),
+                        label: const Text('跨盘传输'),
+                      ),
                   ],
                 ),
               ),
@@ -4130,18 +4263,6 @@ class _BrowserPageState extends State<BrowserPage> {
                               style: const TextStyle(fontSize: 12),
                             ),
                             const SizedBox(width: 8),
-                            if (selection.every(
-                              (f) =>
-                                  f.isDirectory ||
-                                  _provider.canDownloadFile(session, f),
-                            ))
-                              TextButton(
-                                onPressed: selection.isEmpty
-                                    ? null
-                                    : () =>
-                                          _operate('rapid-transfer', selection),
-                                child: const Text('跨盘传输'),
-                              ),
                             TextButton(
                               onPressed:
                                   selection.isEmpty ||
@@ -4178,12 +4299,14 @@ class _BrowserPageState extends State<BrowserPage> {
                                       : () => _operate('move', selection),
                                   child: const Text('移动'),
                                 ),
-                              if (session.platform.supportsSharing)
+                              if (selection.every(
+                                (f) => _provider.canRenameFile(session, f),
+                              ))
                                 TextButton(
                                   onPressed: selection.isEmpty
                                       ? null
-                                      : () => _operate('share', selection),
-                                  child: const Text('分享'),
+                                      : () => _operate('rename', selection),
+                                  child: const Text('重命名'),
                                 ),
                               if (selection.every(
                                 (f) => _provider.canDeleteFile(session, f),
@@ -4197,7 +4320,26 @@ class _BrowserPageState extends State<BrowserPage> {
                                     style: TextStyle(color: Colors.red),
                                   ),
                                 ),
+                              if (session.platform.supportsSharing)
+                                TextButton(
+                                  onPressed: selection.isEmpty
+                                      ? null
+                                      : () => _operate('share', selection),
+                                  child: const Text('分享'),
+                                ),
                             ],
+                            if (selection.every(
+                              (f) =>
+                                  f.isDirectory ||
+                                  _provider.canDownloadFile(session, f),
+                            ))
+                              TextButton(
+                                onPressed: selection.isEmpty
+                                    ? null
+                                    : () =>
+                                          _operate('rapid-transfer', selection),
+                                child: const Text('跨盘传输'),
+                              ),
                           ],
                         ),
                       ),

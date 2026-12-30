@@ -19,6 +19,8 @@ import '../platform/desktop_platform.dart';
 import '../playback/playback_sources.dart';
 import '../preview/document_format.dart';
 import 'app_popup_menu.dart';
+import 'file_action_strip.dart';
+import 'batch_rename_dialog.dart';
 import 'common.dart';
 import 'document_preview.dart';
 import 'list_sort_menu.dart';
@@ -712,6 +714,7 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
 
   Widget _buildToolbar(ColorScheme colors) {
     final root = _root, current = _current;
+    final entries = _displayed;
     final crumbs = <(String, String)>[];
     if (root != null && current != null) {
       crumbs.add((p.basename(root).isEmpty ? root : p.basename(root), root));
@@ -771,6 +774,14 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
                 ],
               ),
             ),
+          ),
+          IconButton(
+            key: const Key('local-files-multi-select'),
+            tooltip: '多选',
+            onPressed: entries == null || entries.isEmpty
+                ? null
+                : () => setState(() => _selectionMode = true),
+            icon: const Icon(CupertinoIcons.checkmark_circle),
           ),
           IconButton(
             key: const Key('local-files-search'),
@@ -919,124 +930,171 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
     );
   }
 
+  List<AppMenuAction<String>> _rowActions(
+    _LocalFile entry, {
+    required bool canExtract,
+  }) => [
+    if (isDesktopPlatform)
+      const AppMenuAction(
+        value: 'reveal',
+        label: '打开位置',
+        icon: CupertinoIcons.folder_open,
+      ),
+    if (canExtract)
+      const AppMenuAction(
+        value: 'extract',
+        label: '解压',
+        icon: CupertinoIcons.archivebox,
+      ),
+    const AppMenuAction(
+      value: 'compress',
+      label: '压缩',
+      icon: CupertinoIcons.archivebox,
+    ),
+    const AppMenuAction(
+      value: 'rename',
+      label: '重命名',
+      icon: CupertinoIcons.pencil,
+    ),
+    const AppMenuAction(
+      value: 'copy',
+      label: '复制到…',
+      icon: CupertinoIcons.doc_on_doc,
+    ),
+    const AppMenuAction(
+      value: 'move',
+      label: '移动到…',
+      icon: CupertinoIcons.folder,
+    ),
+    const AppMenuAction(
+      value: 'delete',
+      label: '删除',
+      icon: CupertinoIcons.trash,
+      destructive: true,
+    ),
+    if (!entry.isDirectory)
+      const AppMenuAction(
+        value: 'share',
+        label: '分享文件',
+        icon: CupertinoIcons.share,
+      ),
+  ];
+
   Widget _buildRow(_LocalFile entry, ColorScheme colors, {String? location}) {
     final selected = _selectedPaths.contains(entry.path);
     final canExtract = !entry.isDirectory && isSupportedArchiveName(entry.name);
     // Recursive results can repeat names across directories; key by path.
     final rowId = _searchMode && _includeSubfolders ? entry.path : entry.name;
-    return InkWell(
-      key: ValueKey('local-file-$rowId'),
-      onTap: () =>
-          _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
-      onDoubleTap: !_selectionMode && !entry.isDirectory
-          ? () => unawaited(_doubleTapFile(entry))
-          : null,
-      onLongPress: () {
-        if (_selectionMode) return;
-        setState(() {
-          _selectionMode = true;
-          _selectedPaths.add(entry.path);
-        });
-        _syncSelection();
-      },
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 56),
-        padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: border(context), width: .5)),
-        ),
-        child: Row(
-          children: [
-            if (_selectionMode)
-              Checkbox(
-                value: selected,
-                onChanged: (_) => _toggleSelected(entry.path),
-              ),
-            FileGlyph(entry.name, directory: entry.isDirectory, size: 30),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    entry.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                  Text(
-                    location ??
-                        (entry.isDirectory ? '文件夹' : formatBytes(entry.size)),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final inline =
+            !_selectionMode &&
+            (usesDesktopFileActionLayout() ||
+                fileRowActionsFit(
+                  width: constraints.maxWidth,
+                  actionCount: 6,
+                  textScale: scale,
+                ));
+        final actions = _rowActions(entry, canExtract: canExtract);
+        const primaryValues = {
+          'extract',
+          'compress',
+          'rename',
+          'copy',
+          'move',
+          'delete',
+        };
+        final inlineActions = [
+          for (final action in actions)
+            if (primaryValues.contains(action.value)) action,
+        ];
+        final menuActions = inline
+            ? [
+                for (final action in actions)
+                  if (!primaryValues.contains(action.value)) action,
+              ]
+            : actions;
+        return InkWell(
+          key: ValueKey('local-file-$rowId'),
+          onTap: () =>
+              _selectionMode ? _toggleSelected(entry.path) : _activate(entry),
+          onDoubleTap: !_selectionMode && !entry.isDirectory
+              ? () => unawaited(_doubleTapFile(entry))
+              : null,
+          onLongPress: () {
+            if (_selectionMode) return;
+            setState(() {
+              _selectionMode = true;
+              _selectedPaths.add(entry.path);
+            });
+            _syncSelection();
+          },
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 56),
+            padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: border(context), width: .5),
               ),
             ),
-            if (!_selectionMode)
-              AppPopupMenuButton<String>(
-                key: ValueKey('local-file-menu-$rowId'),
-                tooltip: '文件操作',
-                icon: CupertinoIcons.ellipsis,
-                menuConstraints: const BoxConstraints(
-                  minWidth: 168,
-                  maxWidth: 224,
+            child: Row(
+              children: [
+                if (_selectionMode || usesDesktopFileActionLayout())
+                  Checkbox(
+                    value: selected,
+                    onChanged: (_) => _toggleSelected(entry.path),
+                  ),
+                FileGlyph(entry.name, directory: entry.isDirectory, size: 30),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        entry.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                      Text(
+                        location ??
+                            (entry.isDirectory
+                                ? '文件夹'
+                                : formatBytes(entry.size)),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                compact: true,
-                actions: [
-                  if (isDesktopPlatform)
-                    const AppMenuAction(
-                      value: 'reveal',
-                      label: '打开位置',
-                      icon: CupertinoIcons.folder_open,
+                if (inline)
+                  FileActionStrip(
+                    actions: inlineActions,
+                    onSelected: (action) => _entryAction(entry, action),
+                    keyPrefix: 'local-file-action-$rowId',
+                  ),
+                if (!_selectionMode && menuActions.isNotEmpty)
+                  AppPopupMenuButton<String>(
+                    key: ValueKey('local-file-menu-$rowId'),
+                    tooltip: '文件操作',
+                    icon: CupertinoIcons.ellipsis,
+                    menuConstraints: const BoxConstraints(
+                      minWidth: 168,
+                      maxWidth: 224,
                     ),
-                  if (canExtract)
-                    const AppMenuAction(
-                      value: 'extract',
-                      label: '解压',
-                      icon: CupertinoIcons.archivebox,
-                    ),
-                  const AppMenuAction(
-                    value: 'compress',
-                    label: '压缩',
-                    icon: CupertinoIcons.archivebox,
+                    compact: true,
+                    actions: menuActions,
+                    onSelected: (action) => _entryAction(entry, action),
                   ),
-                  const AppMenuAction(
-                    value: 'rename',
-                    label: '重命名',
-                    icon: CupertinoIcons.pencil,
-                  ),
-                  const AppMenuAction(
-                    value: 'copy',
-                    label: '复制到…',
-                    icon: CupertinoIcons.doc_on_doc,
-                  ),
-                  const AppMenuAction(
-                    value: 'move',
-                    label: '移动到…',
-                    icon: CupertinoIcons.folder,
-                  ),
-                  const AppMenuAction(
-                    value: 'delete',
-                    label: '删除',
-                    icon: CupertinoIcons.trash,
-                    destructive: true,
-                  ),
-                  if (!entry.isDirectory)
-                    const AppMenuAction(
-                      value: 'share',
-                      label: '分享文件',
-                      icon: CupertinoIcons.share,
-                    ),
-                ],
-                onSelected: (action) => _entryAction(entry, action),
-              ),
-          ],
-        ),
-      ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1546,8 +1604,14 @@ class _LocalFilesPageState extends State<LocalFilesPage> {
         _entries?.map((entry) => entry.name).toSet() ?? <String>{};
     final newNames = await showDialog<List<String>>(
       context: context,
-      builder: (_) =>
-          _BatchRenameDialog(entries: entries, existingNames: existingNames),
+      builder: (_) => BatchRenameDialog(
+        entries: [
+          for (final entry in entries)
+            BatchRenameEntry(name: entry.name, isDirectory: entry.isDirectory),
+        ],
+        existingNames: existingNames,
+        validateName: validateLocalFileName,
+      ),
     );
     if (!mounted || newNames == null) return;
     var renamed = 0, skipped = 0;
@@ -2185,298 +2249,6 @@ class _ArchivePasswordDialogState extends State<_ArchivePasswordDialog> {
           key: const Key('local-files-archive-password-submit'),
           onPressed: _submit,
           child: const Text('解压'),
-        ),
-      ],
-    );
-  }
-}
-
-enum _BatchRenameMode { sequence, replace, affix }
-
-class _BatchRenamePlan {
-  const _BatchRenamePlan(this.name, this.error);
-
-  final String name;
-  final String? error;
-}
-
-class _BatchRenameDialog extends StatefulWidget {
-  const _BatchRenameDialog({
-    required this.entries,
-    required this.existingNames,
-  });
-
-  final List<_LocalFile> entries;
-  final Set<String> existingNames;
-
-  @override
-  State<_BatchRenameDialog> createState() => _BatchRenameDialogState();
-}
-
-class _BatchRenameDialogState extends State<_BatchRenameDialog> {
-  _BatchRenameMode _mode = _BatchRenameMode.sequence;
-  final _base = TextEditingController(text: '新名称');
-  final _start = TextEditingController(text: '1');
-  final _find = TextEditingController();
-  final _replace = TextEditingController();
-  final _affix = TextEditingController();
-  bool _affixAtEnd = false;
-
-  @override
-  void dispose() {
-    _base.dispose();
-    _start.dispose();
-    _find.dispose();
-    _replace.dispose();
-    _affix.dispose();
-    super.dispose();
-  }
-
-  String _extensionOf(_LocalFile entry) =>
-      entry.isDirectory ? '' : p.extension(entry.name);
-
-  List<_BatchRenamePlan> _plans() {
-    final entries = widget.entries;
-    String? modeError;
-    final candidates = <String>[];
-    switch (_mode) {
-      case _BatchRenameMode.sequence:
-        final base = _base.text.trim();
-        final start = int.tryParse(_start.text.trim());
-        if (base.isEmpty) {
-          modeError = '请输入基名';
-        } else if (start == null || start < 0) {
-          modeError = '请输入有效的起始序号';
-        }
-        for (var i = 0; i < entries.length; i++) {
-          candidates.add(
-            modeError == null
-                ? '$base${start! + i}${_extensionOf(entries[i])}'
-                : '',
-          );
-        }
-      case _BatchRenameMode.replace:
-        final needle = _find.text;
-        if (needle.isEmpty) modeError = '请输入查找内容';
-        for (final entry in entries) {
-          candidates.add(
-            modeError == null
-                ? entry.name.replaceAll(needle, _replace.text)
-                : '',
-          );
-        }
-      case _BatchRenameMode.affix:
-        final extra = _affix.text;
-        if (extra.isEmpty) modeError = '请输入要添加的文本';
-        for (final entry in entries) {
-          final extension = _extensionOf(entry);
-          final stem = entry.name.substring(
-            0,
-            entry.name.length - extension.length,
-          );
-          candidates.add(
-            modeError == null
-                ? _affixAtEnd
-                      ? '$stem$extra$extension'
-                      : '$extra${entry.name}'
-                : '',
-          );
-        }
-    }
-    final counts = <String, int>{};
-    for (final candidate in candidates) {
-      if (candidate.isEmpty) continue;
-      counts[candidate] = (counts[candidate] ?? 0) + 1;
-    }
-    return List.generate(entries.length, (index) {
-      final entry = entries[index];
-      final candidate = candidates[index];
-      String? error = modeError;
-      error ??= validateLocalFileName(candidate);
-      if (error == null && candidate != entry.name) {
-        if (widget.existingNames.contains(candidate)) {
-          error = '同名文件或文件夹已存在';
-        } else if ((counts[candidate] ?? 0) > 1) {
-          error = '批内名称重复';
-        }
-      }
-      return _BatchRenamePlan(candidate, error);
-    });
-  }
-
-  void _refresh() => setState(() {});
-
-  List<Widget> _buildFields() {
-    switch (_mode) {
-      case _BatchRenameMode.sequence:
-        return [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('local-files-batch-rename-base'),
-                  controller: _base,
-                  onChanged: (_) => _refresh(),
-                  decoration: const InputDecoration(
-                    labelText: '基名',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              SizedBox(
-                width: 110,
-                child: TextField(
-                  key: const Key('local-files-batch-rename-start'),
-                  controller: _start,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => _refresh(),
-                  decoration: const InputDecoration(
-                    labelText: '起始序号',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ];
-      case _BatchRenameMode.replace:
-        return [
-          TextField(
-            key: const Key('local-files-batch-rename-find'),
-            controller: _find,
-            onChanged: (_) => _refresh(),
-            decoration: const InputDecoration(
-              labelText: '查找',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            key: const Key('local-files-batch-rename-replace'),
-            controller: _replace,
-            onChanged: (_) => _refresh(),
-            decoration: const InputDecoration(
-              labelText: '替换为',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ];
-      case _BatchRenameMode.affix:
-        return [
-          TextField(
-            key: const Key('local-files-batch-rename-affix'),
-            controller: _affix,
-            onChanged: (_) => _refresh(),
-            decoration: const InputDecoration(
-              labelText: '要添加的文本',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('前缀')),
-                ButtonSegment(value: true, label: Text('后缀')),
-              ],
-              selected: {_affixAtEnd},
-              onSelectionChanged: (values) {
-                if (values.isNotEmpty) {
-                  setState(() => _affixAtEnd = values.first);
-                }
-              },
-            ),
-          ),
-        ];
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final plans = _plans();
-    final hasError = plans.any((plan) => plan.error != null);
-    final errorColor = Theme.of(context).colorScheme.error;
-    return AlertDialog(
-      title: const Text('批量重命名'),
-      content: SizedBox(
-        width: 360,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SegmentedButton<_BatchRenameMode>(
-              segments: const [
-                ButtonSegment(
-                  value: _BatchRenameMode.sequence,
-                  label: Text('序号'),
-                ),
-                ButtonSegment(
-                  value: _BatchRenameMode.replace,
-                  label: Text('替换'),
-                ),
-                ButtonSegment(
-                  value: _BatchRenameMode.affix,
-                  label: Text('前后缀'),
-                ),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (values) {
-                if (values.isNotEmpty) {
-                  setState(() => _mode = values.first);
-                }
-              },
-            ),
-            const SizedBox(height: 12),
-            ..._buildFields(),
-            const SizedBox(height: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 190),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: plans.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 6),
-                itemBuilder: (context, index) {
-                  final entry = widget.entries[index];
-                  final plan = plans[index];
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${entry.name}  →  ${plan.name}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      if (plan.error != null)
-                        Text(
-                          plan.error!,
-                          style: TextStyle(fontSize: 11, color: errorColor),
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          key: const Key('local-files-batch-rename-cancel'),
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const Key('local-files-batch-rename-confirm'),
-          onPressed: hasError
-              ? null
-              : () => Navigator.pop(
-                  context,
-                  plans.map((plan) => plan.name).toList(growable: false),
-                ),
-          child: const Text('重命名'),
         ),
       ],
     );

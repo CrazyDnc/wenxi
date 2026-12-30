@@ -46,6 +46,38 @@ class _FileListConnector extends BrowserTestConnector {
       ];
 }
 
+class _NoopDeleteConnector extends BrowserTestConnector {
+  _NoopDeleteConnector() : super(CloudPlatform.tianyi);
+  int deletes = 0;
+  @override
+  Future<void> delete(
+    BrowseSession session,
+    List<CloudFile> files,
+    Credential credential,
+  ) async {
+    deletes++;
+  }
+}
+
+class _RenamingConnector extends BrowserTestConnector {
+  _RenamingConnector() : super(CloudPlatform.tianyi);
+  final renamed = <(String, String)>[];
+  final failures = <String>{};
+
+  @override
+  Future<void> rename(
+    BrowseSession session,
+    CloudFile file,
+    String name,
+    Credential? credential,
+  ) async {
+    if (failures.contains(file.name)) {
+      throw const AppException('重命名失败');
+    }
+    renamed.add((file.name, name));
+  }
+}
+
 class _NestedDateConnector extends BrowserTestConnector {
   _NestedDateConnector() : super(CloudPlatform.tianyi);
   @override
@@ -757,6 +789,52 @@ void main() {
   }
 
   browserTest(
+    'Long-press selection bar orders download, move, rename, delete, share, cross-drive',
+    (tester) async {
+      final value = await fixture(tester);
+      await value.render(tester);
+      await tester.longPress(find.text('01 海边照片.jpg'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 项'), findsOneWidget);
+      final bar = find
+          .ancestor(of: find.text('已选 1 项'), matching: find.byType(Row))
+          .first;
+      final labels = [
+        for (final button in tester.widgetList<TextButton>(
+          find.descendant(of: bar, matching: find.byType(TextButton)),
+        ))
+          (button.child as Text).data!,
+      ];
+      expect(labels, ['全选', '下载', '移动', '重命名', '删除', '分享', '跨盘传输']);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  browserTest('Successful cloud delete shows no completion snackbar', (
+    tester,
+  ) async {
+    final value = await fixture(tester);
+    final connector = _NoopDeleteConnector();
+    value.services.cloud.connectors[CloudPlatform.tianyi] = connector;
+    await value.render(tester);
+    await tester.longPress(find.text('01 海边照片.jpg'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextButton, '删除'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(connector.deletes, 1);
+    expect(find.text('操作完成'), findsNothing);
+    expect(find.text('转存完成'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  browserTest(
     'Changing a dedicated search clears selection before selecting the new results',
     (tester) async {
       final value = await fixture(tester);
@@ -1122,6 +1200,116 @@ void main() {
     await tester.tap(find.text('假期相册'));
     await tester.pumpAndSettle();
     expect(find.text('旧目录视频.mp4'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  browserTest(
+    'Wide file rows expose primary actions and keep only secondary menu items',
+    (tester) async {
+      final value = await fixture(tester);
+      await value.render(tester, size: const Size(1100, 780));
+      for (final action in ['download', 'rename', 'move', 'delete']) {
+        expect(
+          find.byKey(ValueKey('browser-action-notes-$action')),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.byTooltip('使用说明.txt操作'));
+      await tester.pumpAndSettle();
+      expect(find.text('预览 / 文件详情'), findsOneWidget);
+      expect(find.text('复制下载链接'), findsOneWidget);
+      expect(find.text('下载'), findsNothing);
+      expect(find.text('重命名'), findsNothing);
+      expect(find.text('移动'), findsNothing);
+      expect(find.text('删除'), findsNothing);
+      Navigator.of(tester.element(find.text('预览 / 文件详情'))).pop();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  browserTest('Phone rows keep primary actions in the overflow menu', (
+    tester,
+  ) async {
+    final value = await fixture(tester);
+    await value.render(tester);
+    expect(
+      find.byKey(const ValueKey('browser-action-notes-download')),
+      findsNothing,
+    );
+    await tester.tap(find.byTooltip('使用说明.txt操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('下载'), findsOneWidget);
+    expect(find.text('重命名'), findsOneWidget);
+    expect(find.text('移动'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+    Navigator.of(tester.element(find.text('下载'))).pop();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  browserTest('Selected files batch rename with one numbered plan', (
+    tester,
+  ) async {
+    final value = await fixture(tester);
+    final connector = _RenamingConnector();
+    value.services.cloud.connectors[CloudPlatform.tianyi] = connector;
+    await value.render(tester, size: const Size(1100, 780));
+    for (final id in ['notes', 'plan']) {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey('browser-file-$id')),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('已选 2 项'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '重命名'));
+    await tester.pumpAndSettle();
+    expect(find.text('批量重命名'), findsOneWidget);
+    expect(find.text('使用说明.txt  →  新名称1.txt'), findsOneWidget);
+    expect(find.text('旅行计划.pdf  →  新名称2.pdf'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('local-files-batch-rename-confirm')));
+    await tester.pumpAndSettle();
+    expect(connector.renamed, [
+      ('使用说明.txt', '新名称1.txt'),
+      ('旅行计划.pdf', '新名称2.pdf'),
+    ]);
+    expect(find.textContaining('已重命名 2 项'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  browserTest('Batch rename keeps the failed file selected for a retry', (
+    tester,
+  ) async {
+    final value = await fixture(tester);
+    final connector = _RenamingConnector()..failures.add('旅行计划.pdf');
+    value.services.cloud.connectors[CloudPlatform.tianyi] = connector;
+    await value.render(tester, size: const Size(1100, 780));
+    for (final id in ['notes', 'plan']) {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey('browser-file-$id')),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.widgetWithText(TextButton, '重命名'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('local-files-batch-rename-confirm')));
+    await tester.pumpAndSettle();
+    expect(connector.renamed, [('使用说明.txt', '新名称1.txt')]);
+    expect(find.textContaining('1 项失败：重命名失败'), findsOneWidget);
+    expect(find.text('已选 1 项'), findsOneWidget);
+    final checkbox = tester.widget<Checkbox>(
+      find.descendant(
+        of: find.byKey(const ValueKey('browser-file-plan')),
+        matching: find.byType(Checkbox),
+      ),
+    );
+    expect(checkbox.value, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

@@ -137,7 +137,7 @@ void main() {
   );
 
   testWidgets(
-    'the file and folder menus offer 压缩 and archive extraction is direct',
+    'the file and folder rows offer 压缩 and archive extraction is direct',
     (tester) async {
       final fixture = await BrowserUiFixture.create();
       try {
@@ -156,15 +156,18 @@ void main() {
           () => find.text('notes.zip').evaluate().isNotEmpty,
         );
 
-        await tester.tap(
-          find.byKey(const ValueKey('local-file-menu-notes.zip')),
+        expect(
+          find.byKey(const ValueKey('local-file-action-notes.zip-extract')),
+          findsOneWidget,
         );
-        await tester.pumpAndSettle();
-        expect(find.text('解压'), findsOneWidget);
-        expect(find.text('解压…'), findsNothing);
-        expect(find.text('压缩'), findsOneWidget);
-        await tester.tap(find.text('解压'));
-        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('local-file-action-notes.zip-compress')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('local-file-action-notes.zip-extract')),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
 
         await _waitFor(
           tester,
@@ -177,10 +180,14 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(find.byType(ArchiveExtractDialog), findsNothing);
 
-        await tester.tap(find.byKey(const ValueKey('local-file-menu-notes')));
-        await tester.pumpAndSettle();
-        expect(find.text('压缩'), findsOneWidget);
-        expect(find.text('解压'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('local-file-action-notes-compress')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('local-file-action-notes-extract')),
+          findsNothing,
+        );
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await fixture.close();
@@ -202,9 +209,9 @@ void main() {
       );
       await _waitFor(tester, () => find.text('note.txt').evaluate().isNotEmpty);
 
-      await tester.tap(find.byKey(const ValueKey('local-file-menu-note.txt')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('压缩'));
+      await tester.tap(
+        find.byKey(const ValueKey('local-file-action-note.txt-compress')),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('压缩格式'), findsOneWidget);

@@ -141,7 +141,13 @@ void main() {
       await tester.pumpAndSettle();
       await rightClick(tester, tester.getCenter(photos));
       expect(find.text('下载（2 项）'), findsOneWidget);
-      expect(find.text('重命名'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(PopupMenuItem<String>),
+          matching: find.text('重命名'),
+        ),
+        findsNothing,
+      );
       await choose(tester, '删除（2 项）');
       expect(find.textContaining('确认删除选中的 2 项'), findsOneWidget);
       await tester.tap(find.text('取消'));
@@ -151,7 +157,13 @@ void main() {
         tester,
         tester.getCenter(find.byKey(const Key('browser-file-notes'))),
       );
-      expect(find.text('重命名'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(PopupMenuItem<String>),
+          matching: find.text('重命名'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('删除（2 项）'), findsNothing);
       expect(find.text('退出多选'), findsNothing);
       await choose(tester, '复制文件名');

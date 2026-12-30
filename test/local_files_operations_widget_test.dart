@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:asterlink/platform/windows_actions.dart';
 import 'package:asterlink/ui/local_files_page.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -63,86 +64,77 @@ void main() {
     }
   });
 
-  testWidgets(
-    'the file menu renames, moves, deletes and has no open-with entry',
-    (tester) async {
-      final (fixture, saved) = await create(tester);
-      try {
-        await tester.runAsync(() async {
-          await File(p.join(saved.path, 'a.txt')).writeAsString('a');
-          await Directory(p.join(saved.path, 'one')).create();
-          await Directory(p.join(saved.path, 'two')).create();
-        });
-        await tester.tap(find.byKey(const Key('local-files-refresh')));
-        await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+  testWidgets('inline file actions rename, move and delete', (tester) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        await Directory(p.join(saved.path, 'one')).create();
+        await Directory(p.join(saved.path, 'two')).create();
+      });
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
 
-        await tester.tap(find.byKey(const ValueKey('local-file-menu-a.txt')));
-        await tester.pumpAndSettle();
-        expect(find.text('用其他应用打开'), findsNothing);
-        await tester.tap(find.text('重命名'));
-        await tester.pumpAndSettle();
-        await tester.enterText(find.byType(TextField), 'b.txt');
-        await tester.tap(find.text('确定'));
-        await tester.pump();
-        await _waitFor(
-          tester,
-          () =>
-              find.byType(AlertDialog).evaluate().isEmpty &&
-              find.text('b.txt').evaluate().isNotEmpty,
-        );
-        expect(File(p.join(saved.path, 'b.txt')).existsSync(), isTrue);
+      expect(
+        find.byKey(const ValueKey('local-file-action-a.txt-rename')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('local-file-action-a.txt-rename')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'b.txt');
+      await tester.tap(find.text('确定'));
+      await tester.pumpAndSettle();
+      await _waitFor(
+        tester,
+        () =>
+            find.byType(AlertDialog).evaluate().isEmpty &&
+            find.text('b.txt').evaluate().isNotEmpty,
+      );
+      expect(File(p.join(saved.path, 'b.txt')).existsSync(), isTrue);
 
-        await tester.tap(find.byKey(const ValueKey('local-file-menu-b.txt')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('移动到…'));
-        await tester.pump();
-        await _waitFor(
-          tester,
-          () => find
-              .byKey(const ValueKey('move-folder-two'))
-              .evaluate()
-              .isNotEmpty,
-        );
-        await tester.tap(find.byKey(const ValueKey('move-folder-two')));
-        await tester.pump();
-        await _waitFor(tester, () => find.text('没有子文件夹').evaluate().isNotEmpty);
-        await tester.tap(find.byKey(const Key('local-files-move-here')));
-        await tester.pump();
-        await _waitFor(
-          tester,
-          () =>
-              find.byType(AlertDialog).evaluate().isEmpty &&
-              find.text('b.txt').evaluate().isEmpty,
-        );
-        expect(File(p.join(saved.path, 'two', 'b.txt')).existsSync(), isTrue);
-        await _waitFor(
-          tester,
-          () => find
-              .byKey(const ValueKey('local-file-menu-two'))
-              .evaluate()
-              .isNotEmpty,
-        );
-
-        await tester.tap(find.byKey(const ValueKey('local-file-menu-two')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('删除'));
-        await tester.pumpAndSettle();
-        expect(find.text('删除 1 项？'), findsOneWidget);
-        await tester.tap(find.text('删除').last);
-        await tester.pump();
-        await _waitFor(
-          tester,
-          () =>
-              find.byType(AlertDialog).evaluate().isEmpty &&
-              find.text('two').evaluate().isEmpty,
-        );
-        expect(Directory(p.join(saved.path, 'two')).existsSync(), isFalse);
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await fixture.close();
-      }
-    },
-  );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('local-file-action-b.txt-move')),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await _waitFor(
+        tester,
+        () =>
+            find.byKey(const ValueKey('move-folder-two')).evaluate().isNotEmpty,
+      );
+      await tester.tap(find.byKey(const ValueKey('move-folder-two')));
+      await tester.pump();
+      await _waitFor(tester, () => find.text('没有子文件夹').evaluate().isNotEmpty);
+      await tester.tap(find.byKey(const Key('local-files-move-here')));
+      await tester.pump();
+      await _waitFor(
+        tester,
+        () =>
+            find.byType(AlertDialog).evaluate().isEmpty &&
+            find.text('b.txt').evaluate().isEmpty,
+      );
+      expect(File(p.join(saved.path, 'two', 'b.txt')).existsSync(), isTrue);
+      await tester.tap(
+        find.byKey(const ValueKey('local-file-action-two-delete')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('删除 1 项？'), findsOneWidget);
+      await tester.tap(find.text('删除').last);
+      await tester.pump();
+      await _waitFor(
+        tester,
+        () =>
+            find.byType(AlertDialog).evaluate().isEmpty &&
+            find.text('two').evaluate().isEmpty,
+      );
+      expect(Directory(p.join(saved.path, 'two')).existsSync(), isFalse);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
 
   testWidgets('long-press selects several files and deletes them together', (
     tester,
@@ -362,7 +354,8 @@ void main() {
         windowsActions: WindowsActions(
           supported: true,
           start: (command, arguments) async => calls.add((command, arguments)),
-          run: (_, _) async => fail('Widget must not really run system commands'),
+          run: (_, _) async =>
+              fail('Widget must not really run system commands'),
         ),
       );
       try {
@@ -388,5 +381,96 @@ void main() {
       }
     },
     skip: !Platform.isWindows,
+  );
+
+  testWidgets('visible multi-select enters selection from the toolbar', (
+    tester,
+  ) async {
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(() async {
+        await File(p.join(saved.path, 'a.txt')).writeAsString('a');
+        await File(p.join(saved.path, 'b.txt')).writeAsString('b');
+      });
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+
+      await tester.tap(find.byKey(const Key('local-files-multi-select')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 0 项'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('local-files-select-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets('narrow phone rows fall back to the overflow menu', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final (fixture, saved) = await create(tester);
+    try {
+      await tester.runAsync(
+        () => File(p.join(saved.path, 'a.txt')).writeAsString('a'),
+      );
+      await tester.tap(find.byKey(const Key('local-files-refresh')));
+      await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+
+      expect(
+        find.byKey(const ValueKey('local-file-action-a.txt-rename')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('local-file-menu-a.txt')));
+      await tester.pumpAndSettle();
+      expect(find.text('重命名'), findsOneWidget);
+      expect(find.text('压缩'), findsOneWidget);
+      expect(find.text('删除'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await fixture.close();
+    }
+  });
+
+  testWidgets(
+    'desktop rows show checkboxes and inline actions at narrow widths',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final (fixture, saved) = await create(tester);
+      try {
+        await tester.runAsync(
+          () => File(p.join(saved.path, 'a.txt')).writeAsString('a'),
+        );
+        await tester.tap(find.byKey(const Key('local-files-refresh')));
+        await _waitFor(tester, () => find.text('a.txt').evaluate().isNotEmpty);
+
+        expect(
+          find.byKey(const ValueKey('local-file-action-a.txt-rename')),
+          findsOneWidget,
+        );
+        final checkbox = find.descendant(
+          of: find.byKey(const ValueKey('local-file-a.txt')),
+          matching: find.byType(Checkbox),
+        );
+        expect(checkbox, findsOneWidget);
+        await tester.tap(checkbox);
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 项'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        debugDefaultTargetPlatformOverride = null;
+        await fixture.close();
+      }
+    },
   );
 }
