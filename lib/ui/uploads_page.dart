@@ -16,6 +16,8 @@ import 'transfer_widgets.dart';
 import 'download_concurrency_dialog.dart';
 import 'list_sort_menu.dart';
 
+typedef _UploadListEntry = ({UploadTask? upload, RapidTransferTask? cross});
+
 class UploadsPage extends StatefulWidget {
   const UploadsPage(this.services, {super.key, this.active = true});
   final AppServices services;
@@ -27,12 +29,27 @@ class UploadsPage extends StatefulWidget {
 class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
   int filter = 0;
   bool foreground = true, detailsOpen = false, continuing = false;
+  bool _selecting = false, _batching = false;
+  String? _selectionNotice;
+  final _selected = <String>{};
   final busyIds = <String>{}, busyCrossIds = <String>{};
   Color get accent => themeCompanion(context);
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.services.uploads.addListener(_pruneSelection);
+    widget.services.rapidTransfers.addListener(_pruneSelection);
+  }
+
+  @override
+  void didUpdateWidget(UploadsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active && oldWidget.active) {
+      _selected.clear();
+      _selecting = false;
+      _selectionNotice = null;
+    }
   }
 
   @override
@@ -43,6 +60,8 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.services.uploads.removeListener(_pruneSelection);
+    widget.services.rapidTransfers.removeListener(_pruneSelection);
     super.dispose();
   }
 
@@ -60,6 +79,66 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
     _ => true,
   };
 
+  String _uploadKey(String id) => 'upload:$id';
+  String _crossKey(String id) => 'cross:$id';
+  String _entryKey(_UploadListEntry entry) => entry.upload != null
+      ? _uploadKey(entry.upload!.id)
+      : _crossKey(entry.cross!.id);
+
+  void _pruneSelection() {
+    if (!mounted || !_selecting) return;
+    final visible = <String>{
+      for (final t in widget.services.uploads.tasks)
+        if (accepts(t, filter)) _uploadKey(t.id),
+      for (final t in widget.services.rapidTransfers.tasks)
+        if (acceptsCross(t, filter)) _crossKey(t.id),
+    };
+    if (_selected.every(visible.contains) && visible.isNotEmpty) return;
+    setState(() {
+      _selected.removeWhere((key) => !visible.contains(key));
+      if (visible.isEmpty) _selecting = false;
+    });
+  }
+
+  void _toggleTasks(Iterable<String> keys) {
+    if (_batching) return;
+    final ids = keys.toList(growable: false);
+    if (ids.isEmpty) return;
+    if (!_selecting) ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    setState(() {
+      _selecting = true;
+      _selectionNotice = null;
+      if (ids.every(_selected.contains)) {
+        _selected.removeAll(ids);
+      } else {
+        _selected.addAll(ids);
+      }
+    });
+  }
+
+  void _exitSelection() {
+    if (_batching) return;
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+      _selectionNotice = null;
+    });
+  }
+
+  void _beginSelection() {
+    if (_batching || _selecting) return;
+    setState(() {
+      _selecting = true;
+      _selectionNotice = null;
+    });
+  }
+
+  String _entryName(_UploadListEntry entry) =>
+      entry.upload?.name ?? entry.cross!.name;
+
+  bool _entryActive(_UploadListEntry entry) =>
+      entry.upload?.active ?? entry.cross!.active;
+
   Future<void> action(UploadTask t, Future<void> Function() work) async {
     if (!mounted || continuing || !busyIds.add(t.id)) return;
     setState(() {});
@@ -75,6 +154,7 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
   Future<void> _continueAll() async {
     if (!mounted ||
         continuing ||
+        _batching ||
         busyIds.isNotEmpty ||
         busyCrossIds.isNotEmpty) {
       return;
@@ -120,6 +200,143 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) setState(() => continuing = false);
+    }
+  }
+
+  Future<void> _confirmDelete(Iterable<String> keys) async {
+    if (_batching) return;
+    final fixed = keys.toSet();
+    final entries = [
+      for (final t in widget.services.uploads.tasks)
+        if (fixed.contains(_uploadKey(t.id))) (upload: t, cross: null),
+      for (final t in widget.services.rapidTransfers.tasks)
+        if (fixed.contains(_crossKey(t.id))) (upload: null, cross: t),
+    ];
+    if (entries.isEmpty) return;
+    final active = entries.any(_entryActive);
+    final cross = entries.any((entry) => entry.cross != null);
+    final count = entries.length;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(active ? '删除 $count 个任务' : '删除 $count 条上传记录'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final entry in entries.take(3))
+                Text(
+                  _entryName(entry),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              if (count > 3) Text('等 $count 个任务'),
+              const SizedBox(height: 12),
+              const Text('网盘中已上传的文件和本地原文件都会保留。'),
+              if (cross) ...[
+                const SizedBox(height: 8),
+                const Text('跨盘传输任务的中转缓存会一并清理，目标网盘中已保存的文件会保留。'),
+              ],
+              if (active) ...[
+                const SizedBox(height: 8),
+                const Text('正在进行的任务会先停止；未完成的任务删除后无法继续，需要重新开始。'),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const Key('uploads-confirm-delete'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (approved == true && mounted) await _deleteKeys(fixed);
+  }
+
+  Future<void> _deleteSelectedDialog() {
+    final keys = _selected.toList(growable: false);
+    return _confirmDelete(keys);
+  }
+
+  Future<void> _deleteKeys(Iterable<String> keys) async {
+    if (_batching) return;
+    final fixed = keys.toSet();
+    final uploadIds = [
+      for (final t in widget.services.uploads.tasks)
+        if (fixed.contains(_uploadKey(t.id))) t.id,
+    ];
+    final crossIds = [
+      for (final t in widget.services.rapidTransfers.tasks)
+        if (fixed.contains(_crossKey(t.id))) t.id,
+    ];
+    if (uploadIds.isEmpty && crossIds.isEmpty) return;
+    setState(() {
+      _batching = true;
+      _selectionNotice = null;
+    });
+    TransferTaskRemovalResult? uploadResult, crossResult;
+    try {
+      await busy(
+        context,
+        () async {
+          if (uploadIds.isNotEmpty) {
+            uploadResult = await widget.services.uploads.removeAll(uploadIds);
+          }
+          if (crossIds.isNotEmpty) {
+            crossResult = await widget.services.rapidTransfers.removeAll(
+              crossIds,
+            );
+          }
+        },
+        label: '正在删除 ${uploadIds.length + crossIds.length} 个任务…',
+        cancellable: false,
+      );
+    } finally {
+      if (mounted) setState(() => _batching = false);
+    }
+    if (!mounted || (uploadResult == null && crossResult == null)) return;
+    final removedKeys = <String>{};
+    final failed = <String, Object>{};
+    if (uploadResult case final result?) {
+      removedKeys.addAll(result.succeeded.map(_uploadKey));
+      removedKeys.addAll(result.skipped.map(_uploadKey));
+      failed.addAll({
+        for (final entry in result.failed.entries)
+          _uploadKey(entry.key): entry.value,
+      });
+    }
+    if (crossResult case final result?) {
+      removedKeys.addAll(result.succeeded.map(_crossKey));
+      removedKeys.addAll(result.skipped.map(_crossKey));
+      failed.addAll({
+        for (final entry in result.failed.entries)
+          _crossKey(entry.key): entry.value,
+      });
+    }
+    final removed =
+        (uploadResult?.succeeded.length ?? 0) +
+        (crossResult?.succeeded.length ?? 0);
+    final notice = failed.isEmpty
+        ? '已删除 $removed 个任务'
+        : '已删除 $removed 个任务，${failed.length} 项失败，失败项已保留：${errorText(failed.values.first)}';
+    setState(() {
+      _selected.removeAll(removedKeys);
+      if (_selected.isEmpty) _selecting = false;
+      _selectionNotice = failed.isEmpty ? null : notice;
+    });
+    if (failed.isNotEmpty && _selecting) return;
+    if (removed > 0 || failed.isNotEmpty) {
+      message(context, notice);
+    } else {
+      message(context, '所选任务已不存在');
     }
   }
 
@@ -180,27 +397,23 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
       final all = widget.services.uploads.tasks;
       final cross = widget.services.rapidTransfers.tasks;
       final sort = ListSort.parse(widget.services.store.data['uploadSort']);
-      final compare = sort.comparator<
-        ({UploadTask? upload, RapidTransferTask? cross})
-      >(
+      final compare = sort.comparator<_UploadListEntry>(
         time: (t) => t.upload?.createdAt ?? t.cross!.createdAt,
         name: (t) => t.upload?.name ?? t.cross!.folderName,
         size: (t) =>
             t.upload?.size ??
             t.cross!.selections.fold<int>(0, (sum, f) => sum + f.size),
-        fallback: (x, y) =>
-            (y.upload?.createdAt ?? y.cross!.createdAt).compareTo(
-              x.upload?.createdAt ?? x.cross!.createdAt,
-            ),
+        fallback: (x, y) => (y.upload?.createdAt ?? y.cross!.createdAt)
+            .compareTo(x.upload?.createdAt ?? x.cross!.createdAt),
       );
       final tasks =
-          <({UploadTask? upload, RapidTransferTask? cross})>[
+          <_UploadListEntry>[
             for (final t in all.where((t) => accepts(t, filter)))
               (upload: t, cross: null),
             for (final t in cross.where((t) => acceptsCross(t, filter)))
               (upload: null, cross: t),
           ]..sort((a, b) {
-            int rank(({UploadTask? upload, RapidTransferTask? cross}) t) =>
+            int rank(_UploadListEntry t) =>
                 t.upload?.status == UploadStatus.running ||
                     t.cross?.status == RapidTaskStatus.running
                 ? 0
@@ -222,66 +435,97 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
         for (var i = 0; i < tasks.length; i++)
           ValueKey(tasks[i].upload?.id ?? tasks[i].cross!.id): i,
       };
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TransferFilterBar(
-            entries: [
-              for (var i = 0; i < 4; i++)
-                (
-                  ['全部', '进行中', '已完成', '待处理'][i],
-                  all.where((t) => accepts(t, i)).length +
-                      cross.where((t) => acceptsCross(t, i)).length,
-                ),
-            ],
-            selected: filter,
-            onSelected: (value) => setState(() => filter = value),
-            accent: accent,
-            keyPrefix: 'upload-filter',
-          ),
-          _concurrencyBar(),
-          _summary(all, cross),
-          Expanded(
-            child: tasks.isEmpty
-                ? EmptyPanel(
-                    filter == 0
-                        ? '暂无上传任务'
-                        : '暂无${['', '进行中', '已完成', '待处理'][filter]}任务',
-                    filter == 0
-                        ? '在网盘文件列表中选择「上传文件」或「上传文件夹」\n离开页面后，上传仍会继续'
-                        : '切换其他分类查看上传记录',
-                    icon: CupertinoIcons.cloud_upload,
-                  )
-                : ListView.builder(
-                    key: const PageStorageKey('uploads'),
-                    padding: EdgeInsets.only(
-                      bottom: 20 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    itemCount: tasks.length,
-                    findChildIndexCallback: (key) => indices[key],
-                    itemBuilder: (context, index) => tasks[index].upload != null
-                        ? _task(tasks[index].upload!)
-                        : CrossTransferRow(
-                            widget.services,
-                            tasks[index].cross!,
-                            key: ValueKey(tasks[index].cross!.id),
-                            active: widget.active && foreground,
-                            enabled: !continuing,
-                            onBusyChanged: (busy) {
-                              if (!mounted) return;
-                              setState(() {
-                                final id = tasks[index].cross!.id;
-                                if (busy) {
-                                  busyCrossIds.add(id);
-                                } else {
-                                  busyCrossIds.remove(id);
-                                }
-                              });
-                            },
-                          ),
+      return PopScope(
+        canPop: !widget.active || !_selecting,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && widget.active && _selecting) _exitSelection();
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TransferFilterBar(
+              entries: [
+                for (var i = 0; i < 4; i++)
+                  (
+                    ['全部', '进行中', '已完成', '待处理'][i],
+                    all.where((t) => accepts(t, i)).length +
+                        cross.where((t) => acceptsCross(t, i)).length,
                   ),
-          ),
-        ],
+              ],
+              selected: filter,
+              onSelected: _batching
+                  ? null
+                  : (value) => setState(() {
+                      if (filter == value) return;
+                      filter = value;
+                      _selected.clear();
+                      _selecting = false;
+                      _selectionNotice = null;
+                    }),
+              accent: accent,
+              keyPrefix: 'upload-filter',
+            ),
+            if (_selecting)
+              _selectionBar(tasks)
+            else ...[
+              _concurrencyBar(),
+              _summary(all, cross),
+            ],
+            Expanded(
+              child: tasks.isEmpty
+                  ? EmptyPanel(
+                      filter == 0
+                          ? '暂无上传任务'
+                          : '暂无${['', '进行中', '已完成', '待处理'][filter]}任务',
+                      filter == 0
+                          ? '在网盘文件列表中选择「上传文件」或「上传文件夹」\n离开页面后，上传仍会继续'
+                          : '切换其他分类查看上传记录',
+                      icon: CupertinoIcons.cloud_upload,
+                    )
+                  : ListView.builder(
+                      key: const PageStorageKey('uploads'),
+                      padding: EdgeInsets.only(
+                        bottom: 20 + MediaQuery.paddingOf(context).bottom,
+                      ),
+                      itemCount: tasks.length,
+                      findChildIndexCallback: (key) => indices[key],
+                      itemBuilder: (context, index) =>
+                          tasks[index].upload != null
+                          ? _task(tasks[index].upload!)
+                          : CrossTransferRow(
+                              widget.services,
+                              tasks[index].cross!,
+                              key: ValueKey(tasks[index].cross!.id),
+                              active: widget.active && foreground,
+                              enabled: !continuing && !_batching,
+                              selecting: _selecting,
+                              selected: _selected.contains(
+                                _crossKey(tasks[index].cross!.id),
+                              ),
+                              onToggleSelection: () => _toggleTasks([
+                                _crossKey(tasks[index].cross!.id),
+                              ]),
+                              onExitSelection: _exitSelection,
+                              onDelete: () => _confirmDelete([
+                                _crossKey(tasks[index].cross!.id),
+                              ]),
+                              onBusyChanged: (busy) {
+                                if (!mounted) return;
+                                setState(() {
+                                  final id = tasks[index].cross!.id;
+                                  if (busy) {
+                                    busyCrossIds.add(id);
+                                  } else {
+                                    busyCrossIds.remove(id);
+                                  }
+                                });
+                              },
+                            ),
+                    ),
+            ),
+            if (_selecting) _selectionActions(),
+          ],
+        ),
       );
     },
   );
@@ -340,6 +584,22 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
             sort: sort,
             onChanged: _changeSort,
           ),
+          if (widget.services.uploads.tasks.isNotEmpty ||
+              widget.services.rapidTransfers.tasks.isNotEmpty)
+            TextButton.icon(
+              key: const Key('uploads-multi-select'),
+              onPressed: _batching ? null : _beginSelection,
+              icon: const Icon(CupertinoIcons.checkmark_circle, size: 16),
+              label: const Text('多选'),
+              style: TextButton.styleFrom(
+                foregroundColor: accent,
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                textStyle: Theme.of(
+                  context,
+                ).textTheme.labelLarge?.copyWith(fontSize: 12),
+              ),
+            ),
         ],
       ),
     );
@@ -349,6 +609,133 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
     widget.services.store.put('uploadSort', value.value).catchError((Object _) {
       if (mounted) message(context, '排序方式保存失败，请重试');
     });
+  }
+
+  Widget _selectionBar(List<_UploadListEntry> tasks) {
+    final keys = tasks.map(_entryKey).toList(growable: false);
+    final allSelected = keys.isNotEmpty && keys.every(_selected.contains);
+    return Container(
+      key: const Key('uploads-selection-bar'),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: .04),
+        border: Border(bottom: BorderSide(color: border(context), width: .5)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: '退出多选',
+            onPressed: _batching ? null : _exitSelection,
+            style: IconButton.styleFrom(
+              minimumSize: const Size(36, 36),
+              foregroundColor: secondary(context),
+            ),
+            icon: const Icon(CupertinoIcons.xmark, size: 18),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              '已选 ${_selected.length} 项',
+              key: const Key('uploads-selected-count'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            key: const Key('uploads-select-all'),
+            onPressed: _batching || keys.isEmpty
+                ? null
+                : () => setState(() {
+                    _selected.clear();
+                    if (!allSelected) _selected.addAll(keys);
+                    _selectionNotice = null;
+                  }),
+            child: Text(allSelected ? '取消全选' : '全选'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _selectionActions() {
+    final selected = _selected.length;
+    final colors = Theme.of(context).colorScheme;
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 600),
+          child: Material(
+            key: const Key('uploads-selection-actions'),
+            color: Theme.of(context).colorScheme.surface,
+            elevation: 2,
+            shadowColor: Colors.black.withValues(alpha: .12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: border(context).withValues(alpha: .6)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_selectionNotice != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
+                      child: Text(
+                        _selectionNotice!,
+                        key: const Key('uploads-selection-notice'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  TextButton(
+                    key: const Key('uploads-batch-delete'),
+                    onPressed: _batching || selected == 0
+                        ? null
+                        : _deleteSelectedDialog,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 12,
+                      ),
+                      foregroundColor: colors.error,
+                      backgroundColor: colors.error.withValues(alpha: .08),
+                      disabledForegroundColor: colors.onSurface.withValues(
+                        alpha: .3,
+                      ),
+                      disabledBackgroundColor: fill(context),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.standard,
+                      textStyle: Theme.of(context).textTheme.labelLarge
+                          ?.copyWith(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    child: const Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        Icon(CupertinoIcons.trash, size: 18),
+                        Text('删除所选'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _summary(List<UploadTask> all, List<RapidTransferTask> cross) {
@@ -462,11 +849,32 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
   Widget _task(UploadTask t) {
     return AppContextMenu<String>(
       key: ValueKey(t.id),
-      enabled: !busyIds.contains(t.id),
-      identity: t.id,
+      enabled: !busyIds.contains(t.id) && !_batching,
+      identity: (
+        t.id,
+        _selected.contains(_uploadKey(t.id))
+            ? (_selected.toList()..sort()).join('\u0000')
+            : '',
+      ),
       actions: () {
         final task = widget.services.uploads.task(t.id);
-        if (task == null || continuing || busyIds.contains(t.id)) return [];
+        if (task == null || continuing || _batching || busyIds.contains(t.id)) {
+          return [];
+        }
+        if (_selecting) {
+          return [
+            AppMenuAction(
+              value: 'select',
+              label: _selected.contains(_uploadKey(t.id)) ? '取消选择此项' : '选择此项',
+              icon: CupertinoIcons.checkmark_circle,
+            ),
+            const AppMenuAction(
+              value: 'exit-selection',
+              label: '退出多选',
+              icon: CupertinoIcons.xmark_circle,
+            ),
+          ];
+        }
         return [
           const AppMenuAction(
             value: 'details',
@@ -490,20 +898,23 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
               icon: CupertinoIcons.stop_circle,
               destructive: true,
             )
-          else ...[
-            if (task.canRetry)
-              AppMenuAction(
-                value: 'retry',
-                label: task.isFolder ? '继续上传' : '重新上传',
-                icon: CupertinoIcons.arrow_clockwise,
-              ),
-            const AppMenuAction(
-              value: 'remove',
-              label: '删除记录',
-              icon: CupertinoIcons.trash,
-              destructive: true,
+          else if (task.canRetry)
+            AppMenuAction(
+              value: 'retry',
+              label: task.isFolder ? '继续上传' : '重新上传',
+              icon: CupertinoIcons.arrow_clockwise,
             ),
-          ],
+          const AppMenuAction(
+            value: 'select',
+            label: '选择此项',
+            icon: CupertinoIcons.checkmark_circle,
+          ),
+          AppMenuAction(
+            value: 'remove',
+            label: task.active ? '删除任务' : '删除记录',
+            icon: CupertinoIcons.trash,
+            destructive: true,
+          ),
         ];
       },
       onSelected: (selected) => _taskAction(t.id, selected),
@@ -513,14 +924,31 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
 
   Widget _taskContent(UploadTask t) {
     final manager = widget.services.uploads;
-    final locked = continuing || busyIds.contains(t.id);
+    final locked = continuing || _batching || busyIds.contains(t.id);
     final tint = _tint(t);
     return TransferTaskRow(
       key: ValueKey(t.id),
       rowKey: ValueKey('upload-row-${t.id}'),
       name: t.name,
       directory: t.isFolder,
-      onTap: () => _details(t.id),
+      onTap: _batching
+          ? null
+          : () =>
+                _selecting ? _toggleTasks([_uploadKey(t.id)]) : _details(t.id),
+      onLongPress: _batching ? null : () => _toggleTasks([_uploadKey(t.id)]),
+      leading: _selecting
+          ? SizedBox(
+              width: 32,
+              child: Checkbox(
+                key: ValueKey('upload-select-${t.id}'),
+                semanticLabel: '选择 ${t.name}',
+                value: _selected.contains(_uploadKey(t.id)),
+                onChanged: _batching
+                    ? null
+                    : (_) => _toggleTasks([_uploadKey(t.id)]),
+              ),
+            )
+          : null,
       platformMark: PlatformMark(platform: t.session.platform, size: 14),
       subtitle: Text.rich(
         TextSpan(
@@ -553,33 +981,35 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
             foreground &&
             ModalRoute.of(context)?.isCurrent != false,
       ),
-      trailing: TransferActionButton(
-        key: ValueKey('upload-action-${t.id}'),
-        color: t.active || t.canRetry ? accent : const Color(0xff30b866),
-        icon: t.active
-            ? CupertinoIcons.stop
-            : t.canRetry
-            ? CupertinoIcons.arrow_clockwise
-            : CupertinoIcons.folder,
-        label: t.active
-            ? '取消上传'
-            : t.canRetry
-            ? t.isFolder
-                  ? '继续上传'
-                  : '重新上传'
-            : '打开目标目录：${t.folderName}',
-        onPressed: locked
-            ? null
-            : () {
-                if (t.active) {
-                  cancel(t);
-                } else if (t.canRetry) {
-                  action(t, () => manager.retry(t.id));
-                } else {
-                  action(t, () => openFolder(t));
-                }
-              },
-      ),
+      trailing: _selecting
+          ? const SizedBox.shrink()
+          : TransferActionButton(
+              key: ValueKey('upload-action-${t.id}'),
+              color: t.active || t.canRetry ? accent : const Color(0xff30b866),
+              icon: t.active
+                  ? CupertinoIcons.stop
+                  : t.canRetry
+                  ? CupertinoIcons.arrow_clockwise
+                  : CupertinoIcons.folder,
+              label: t.active
+                  ? '取消上传'
+                  : t.canRetry
+                  ? t.isFolder
+                        ? '继续上传'
+                        : '重新上传'
+                  : '打开目标目录：${t.folderName}',
+              onPressed: locked
+                  ? null
+                  : () {
+                      if (t.active) {
+                        cancel(t);
+                      } else if (t.canRetry) {
+                        action(t, () => manager.retry(t.id));
+                      } else {
+                        action(t, () => openFolder(t));
+                      }
+                    },
+            ),
     );
   }
 
@@ -678,7 +1108,7 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
                         title: const Text('打开目标目录'),
                         onTap: () => Navigator.pop(context, 'folder'),
                       ),
-                      if (task.active)
+                      if (task.active) ...[
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(
@@ -690,8 +1120,19 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
                             task.isFolder ? '已完成的文件保留，可继续未完成文件' : '重新上传会从头开始',
                           ),
                           onTap: () => Navigator.pop(context, 'cancel'),
-                        )
-                      else ...[
+                        ),
+                        ListTile(
+                          key: const Key('uploads-remove-active'),
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(
+                            CupertinoIcons.trash,
+                            color: Colors.red,
+                          ),
+                          title: const Text('删除任务'),
+                          subtitle: const Text('停止上传并移除记录，保留网盘中的文件'),
+                          onTap: () => Navigator.pop(context, 'remove'),
+                        ),
+                      ] else ...[
                         if (task.canRetry)
                           ListTile(
                             contentPadding: EdgeInsets.zero,
@@ -731,6 +1172,14 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
 
   Future<void> _taskAction(String id, String selected) async {
     if (!mounted || busyIds.contains(id)) return;
+    if (selected == 'exit-selection') {
+      _exitSelection();
+      return;
+    }
+    if (selected == 'select') {
+      _toggleTasks([_uploadKey(id)]);
+      return;
+    }
     final task = widget.services.uploads.task(id);
     if (task == null) return;
     switch (selected) {
@@ -748,7 +1197,9 @@ class _UploadsPageState extends State<UploadsPage> with WidgetsBindingObserver {
           await action(task, () => widget.services.uploads.retry(id));
         }
       case 'remove':
-        if (!task.active) {
+        if (task.active) {
+          await _confirmDelete([_uploadKey(id)]);
+        } else {
           await action(task, () => widget.services.uploads.remove(id));
         }
     }

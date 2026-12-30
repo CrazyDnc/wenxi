@@ -19,12 +19,22 @@ class CrossTransferRow extends StatefulWidget {
     this.active = true,
     this.enabled = true,
     this.onBusyChanged,
+    this.selecting = false,
+    this.selected = false,
+    this.onToggleSelection,
+    this.onExitSelection,
+    this.onDelete,
   });
   final RapidTransferTask task;
   final AppServices services;
   final bool active;
   final bool enabled;
   final ValueChanged<bool>? onBusyChanged;
+  final bool selecting, selected;
+  final VoidCallback? onToggleSelection, onExitSelection;
+
+  /// Deletes a running task with the upload page's confirmation flow.
+  final Future<void> Function()? onDelete;
 
   @override
   State<CrossTransferRow> createState() => _CrossTransferRowState();
@@ -96,6 +106,20 @@ class _CrossTransferRowState extends State<CrossTransferRow> {
   List<AppMenuAction<String>> _actions(String id) {
     final task = services.rapidTransfers.task(id);
     if (task == null || locked) return [];
+    if (widget.selecting) {
+      return [
+        AppMenuAction(
+          value: 'select',
+          label: widget.selected ? '取消选择此项' : '选择此项',
+          icon: CupertinoIcons.checkmark_circle,
+        ),
+        const AppMenuAction(
+          value: 'exit-selection',
+          label: '退出多选',
+          icon: CupertinoIcons.xmark_circle,
+        ),
+      ];
+    }
     return [
       const AppMenuAction(
         value: 'details',
@@ -119,26 +143,37 @@ class _CrossTransferRowState extends State<CrossTransferRow> {
           icon: CupertinoIcons.stop_circle,
           destructive: true,
         )
-      else ...[
-        if (task.canRetry)
-          const AppMenuAction(
-            value: 'retry',
-            label: '继续 / 重试',
-            icon: CupertinoIcons.arrow_clockwise,
-          ),
+      else if (task.canRetry)
         const AppMenuAction(
-          value: 'remove',
-          label: '删除记录和缓存',
-          icon: CupertinoIcons.trash,
-          destructive: true,
+          value: 'retry',
+          label: '继续 / 重试',
+          icon: CupertinoIcons.arrow_clockwise,
         ),
-      ],
+      const AppMenuAction(
+        value: 'select',
+        label: '选择此项',
+        icon: CupertinoIcons.checkmark_circle,
+      ),
+      AppMenuAction(
+        value: 'remove',
+        label: task.active ? '删除任务' : '删除记录和缓存',
+        icon: CupertinoIcons.trash,
+        destructive: true,
+      ),
     ];
   }
 
   Future<void> _taskAction(String id, String action) async {
     final task = services.rapidTransfers.task(id);
     if (!mounted || locked || task == null) return;
+    if (action == 'exit-selection') {
+      widget.onExitSelection?.call();
+      return;
+    }
+    if (action == 'select') {
+      widget.onToggleSelection?.call();
+      return;
+    }
     switch (action) {
       case 'details':
         await _details(id);
@@ -159,7 +194,11 @@ class _CrossTransferRowState extends State<CrossTransferRow> {
       case 'retry':
         if (task.canRetry) await _work(() => services.rapidTransfers.retry(id));
       case 'remove':
-        if (!task.active) await _work(() => services.rapidTransfers.remove(id));
+        if (task.active) {
+          await widget.onDelete?.call();
+        } else {
+          await _work(() => services.rapidTransfers.remove(id));
+        }
     }
   }
 
@@ -339,14 +378,32 @@ class _CrossTransferRowState extends State<CrossTransferRow> {
     final t = widget.task;
     return AppContextMenu<String>(
       enabled: !locked,
-      identity: t.id,
+      identity: (t.id, widget.selecting, widget.selected),
       actions: () => _actions(t.id),
       onSelected: (action) => _taskAction(t.id, action),
       child: TransferTaskRow(
         rowKey: ValueKey('cross-transfer-row-${t.id}'),
         name: t.name,
         directory: t.selections.length > 1 || t.selections.first.isDirectory,
-        onTap: locked ? null : () => _details(t.id),
+        onTap: locked
+            ? null
+            : widget.selecting
+            ? () => widget.onToggleSelection?.call()
+            : () => _details(t.id),
+        onLongPress: locked ? null : () => widget.onToggleSelection?.call(),
+        leading: widget.selecting
+            ? SizedBox(
+                width: 32,
+                child: Checkbox(
+                  key: ValueKey('cross-select-${t.id}'),
+                  semanticLabel: '选择 ${t.name}',
+                  value: widget.selected,
+                  onChanged: locked
+                      ? null
+                      : (_) => widget.onToggleSelection?.call(),
+                ),
+              )
+            : null,
         platformMark: PlatformMark(platform: t.target.platform, size: 14),
         badge: Container(
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -388,30 +445,34 @@ class _CrossTransferRowState extends State<CrossTransferRow> {
           compact: true,
           enabled: widget.active && ModalRoute.of(context)?.isCurrent != false,
         ),
-        trailing: TransferActionButton(
-          key: ValueKey('cross-transfer-action-${t.id}'),
-          color: t.active || t.canRetry ? accent : const Color(0xff30b866),
-          icon: t.active
-              ? CupertinoIcons.stop
-              : t.canRetry
-              ? CupertinoIcons.arrow_clockwise
-              : CupertinoIcons.folder,
-          label: t.active
-              ? '取消传输'
-              : t.canRetry
-              ? '继续 / 重试'
-              : '打开目标目录：${t.folderName}',
-          onPressed: locked
-              ? null
-              : () => _taskAction(
-                  t.id,
-                  t.active
-                      ? 'cancel'
-                      : t.canRetry
-                      ? 'retry'
-                      : 'folder',
-                ),
-        ),
+        trailing: widget.selecting
+            ? const SizedBox.shrink()
+            : TransferActionButton(
+                key: ValueKey('cross-transfer-action-${t.id}'),
+                color: t.active || t.canRetry
+                    ? accent
+                    : const Color(0xff30b866),
+                icon: t.active
+                    ? CupertinoIcons.stop
+                    : t.canRetry
+                    ? CupertinoIcons.arrow_clockwise
+                    : CupertinoIcons.folder,
+                label: t.active
+                    ? '取消传输'
+                    : t.canRetry
+                    ? '继续 / 重试'
+                    : '打开目标目录：${t.folderName}',
+                onPressed: locked
+                    ? null
+                    : () => _taskAction(
+                        t.id,
+                        t.active
+                            ? 'cancel'
+                            : t.canRetry
+                            ? 'retry'
+                            : 'folder',
+                      ),
+              ),
       ),
     );
   }

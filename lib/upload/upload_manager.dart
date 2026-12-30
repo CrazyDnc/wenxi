@@ -853,6 +853,48 @@ class UploadManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Remove the selected records together. Running uploads are stopped first;
+  /// files already uploaded and the local source files are kept.
+  Future<TransferTaskRemovalResult> removeAll(Iterable<String> ids) async {
+    final selected = ids.toSet().toList(growable: false);
+    final succeeded = <String>[], skipped = <String>[];
+    final failed = <String, Object>{};
+    for (final id in selected) {
+      if (task(id)?.active == true) {
+        try {
+          await cancel(id);
+        } catch (_) {
+          // `remove` below saves again and reports any persistent failure.
+        }
+      }
+    }
+    for (final id in selected) {
+      if (task(id) == null) {
+        skipped.add(id);
+        continue;
+      }
+      try {
+        await remove(id);
+        if (task(id) == null) {
+          succeeded.add(id);
+        } else {
+          skipped.add(id);
+        }
+      } catch (error) {
+        if (task(id) == null) {
+          skipped.add(id);
+        } else {
+          failed[id] = error;
+        }
+      }
+    }
+    return TransferTaskRemovalResult(
+      succeeded: succeeded,
+      skipped: skipped,
+      failed: failed,
+    );
+  }
+
   Future<void> clearCompleted() async {
     await Future.wait([
       for (final task in _tasks.where(

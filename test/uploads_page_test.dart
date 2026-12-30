@@ -547,6 +547,149 @@ void main() {
       }
     },
   );
+  testWidgets(
+    'upload multi-select deletes only tasks visible under the active filter',
+    (tester) async {
+      await setup(tester, preview: true);
+      try {
+        final before = services.uploads.tasks.length;
+        expect(before, 4);
+        await tester.tap(find.byKey(const ValueKey('upload-filter-2')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('uploads-multi-select')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('uploads-selection-bar')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('uploads-select-all')));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 项'), findsOneWidget);
+        expect(find.text('取消全选'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('uploads-batch-delete')));
+        await tester.pumpAndSettle();
+        expect(find.text('删除 1 条上传记录'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(services.uploads.task('preview-completed'), isNotNull);
+        await tester.tap(find.byKey(const Key('uploads-batch-delete')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('uploads-confirm-delete')));
+        await tester.pumpAndSettle();
+        expect(services.uploads.task('preview-completed'), isNull);
+        expect(services.uploads.tasks, hasLength(before - 1));
+        expect(find.byKey(const Key('uploads-selection-bar')), findsNothing);
+        expect(find.text('已删除 1 个任务'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await finish(tester);
+      }
+    },
+  );
+  testWidgets('batch delete stops active uploads before removing records', (
+    tester,
+  ) async {
+    await setup(tester, preview: true);
+    try {
+      await tester.tap(find.byKey(const ValueKey('upload-filter-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('uploads-multi-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('uploads-select-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('uploads-batch-delete')));
+      await tester.pumpAndSettle();
+      expect(find.text('删除 2 个任务'), findsOneWidget);
+      expect(find.textContaining('正在进行的任务会先停止'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('uploads-confirm-delete')));
+      await tester.pumpAndSettle();
+      expect(services.uploads.task('preview-video'), isNull);
+      expect(services.uploads.task('preview-pending'), isNull);
+      expect(services.uploads.task('preview-failed'), isNotNull);
+      expect(services.uploads.task('preview-completed'), isNotNull);
+      expect(services.uploads.tasks, hasLength(2));
+      expect(find.byKey(const Key('uploads-selection-bar')), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+  testWidgets('upload and cross-transfer records share batch selection', (
+    tester,
+  ) async {
+    await setup(tester);
+    try {
+      for (final p in [CloudPlatform.baidu, CloudPlatform.pan123]) {
+        await services.vault.putCredential(
+          p,
+          Credential(p.key, {'primary': 'fixture'}, updatedAt: 1),
+        );
+      }
+      services.cloud.connectors[CloudPlatform.baidu] = Drive(
+        CloudPlatform.baidu,
+      );
+      services.cloud.connectors[CloudPlatform.pan123] = Drive(
+        CloudPlatform.pan123,
+      );
+      final good = file('cross', 'cross.txt', '0');
+      final cross = RapidTransferTask(
+        id: 'cross-batch',
+        source: services.cloud.bindSession(personal(CloudPlatform.baidu)),
+        target: services.cloud.bindSession(personal(CloudPlatform.pan123)),
+        parent: '0',
+        folderName: '全部文件',
+        selections: [good],
+        createdAt: 1,
+        status: RapidTaskStatus.completed,
+        scanned: true,
+        entries: [
+          RapidTransferEntry(
+            good,
+            [],
+            status: RapidEntryStatus.reused,
+            fileId: good.id,
+          ),
+        ],
+      );
+      await services.store.put('rapidTransferTasks', [cross.toJson()]);
+      await services.rapidTransfers.initialize();
+      final upload = await enqueue('local.txt');
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('cross-transfer-row-cross-batch')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('uploads-multi-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('upload-select-$upload')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('cross-select-cross-batch')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 项'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('uploads-batch-delete')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('跨盘传输任务的中转缓存'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('uploads-confirm-delete')));
+      await tester.pump();
+      for (
+        var i = 0;
+        (services.uploads.task(upload) != null ||
+                services.rapidTransfers.task('cross-batch') != null) &&
+            i < 100;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(services.uploads.task(upload), isNull);
+      expect(services.rapidTransfers.task('cross-batch'), isNull);
+      expect(find.text('已删除 2 个任务'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
   testWidgets('upload details update when an active task completes', (
     tester,
   ) async {
@@ -559,10 +702,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('取消上传'), findsOneWidget);
       expect(find.byKey(const Key('uploads-remove-record')), findsNothing);
+      expect(find.byKey(const Key('uploads-remove-active')), findsOneWidget);
       provider.hold!.complete();
       await tester.pumpAndSettle();
       expect(find.text('取消上传'), findsNothing);
       expect(find.byKey(const Key('uploads-remove-record')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await finish(tester);
+    }
+  });
+  testWidgets('active upload details can stop and delete the task', (
+    tester,
+  ) async {
+    await setup(tester);
+    try {
+      provider.hold = Completer<void>();
+      final id = await enqueue();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(ValueKey('upload-row-$id')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('uploads-remove-active')));
+      await tester.pumpAndSettle();
+      expect(find.text('删除 1 个任务'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('uploads-confirm-delete')));
+      await tester.pumpAndSettle();
+      expect(services.uploads.task(id), isNull);
+      expect(provider.files, isEmpty);
       expect(tester.takeException(), isNull);
     } finally {
       await finish(tester);

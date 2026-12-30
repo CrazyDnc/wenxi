@@ -2,6 +2,18 @@ import '../core/json.dart';
 
 enum UploadPhase { preparing, uploading, finishing }
 
+/// Outcome of removing one or more upload / cross-transfer task records.
+class TransferTaskRemovalResult {
+  const TransferTaskRemovalResult({
+    required this.succeeded,
+    required this.skipped,
+    required this.failed,
+  });
+
+  final List<String> succeeded, skipped;
+  final Map<String, Object> failed;
+}
+
 class UploadProgress {
   const UploadProgress(this.phase, this.sent, this.total);
   final UploadPhase phase;

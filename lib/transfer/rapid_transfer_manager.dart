@@ -1269,6 +1269,50 @@ class RapidTransferManager extends ChangeNotifier {
     await _save();
     notifyListeners();
   });
+
+  /// Remove selected transfer records together. Running transfers are stopped
+  /// first; their relay cache is cleaned while files saved in the target cloud
+  /// drive (and the source cloud files) stay untouched.
+  Future<TransferTaskRemovalResult> removeAll(Iterable<String> ids) async {
+    final selected = ids.toSet().toList(growable: false);
+    final succeeded = <String>[], skipped = <String>[];
+    final failed = <String, Object>{};
+    for (final id in selected) {
+      if (task(id)?.active == true) {
+        try {
+          await cancel(id);
+        } catch (_) {
+          // `remove` below checks the state again and reports the failure.
+        }
+      }
+    }
+    for (final id in selected) {
+      if (task(id) == null) {
+        skipped.add(id);
+        continue;
+      }
+      try {
+        await remove(id);
+        if (task(id) == null) {
+          succeeded.add(id);
+        } else {
+          skipped.add(id);
+        }
+      } catch (error) {
+        if (task(id) == null) {
+          skipped.add(id);
+        } else {
+          failed[id] = error;
+        }
+      }
+    }
+    return TransferTaskRemovalResult(
+      succeeded: succeeded,
+      skipped: skipped,
+      failed: failed,
+    );
+  }
+
   Future<void> close() async {
     if (_closed) return;
     _closed = true;

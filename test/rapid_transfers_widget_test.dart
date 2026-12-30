@@ -467,7 +467,7 @@ void main() {
             .first,
       );
       expect(menu.actions().any((a) => a.value == 'cancel'), isTrue);
-      expect(menu.actions().any((a) => a.value == 'remove'), isFalse);
+      expect(menu.actions().any((a) => a.value == 'remove'), isTrue);
       await tester.tap(action);
       await tester.pumpAndSettle();
       await tester.tap(find.text('确定'));
